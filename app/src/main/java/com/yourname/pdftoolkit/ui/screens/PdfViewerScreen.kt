@@ -61,12 +61,17 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -169,6 +174,18 @@ fun PdfViewerScreen(
     var showControls by remember { mutableStateOf(true) }
     var showPageSelector by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
+    val viewerPrefs = remember(context) {
+        context.getSharedPreferences("pdf_viewer_prefs", Context.MODE_PRIVATE)
+    }
+    var keepScreenOn by remember {
+        mutableStateOf(viewerPrefs.getBoolean("keep_screen_on", false))
+    }
+    val hostView = LocalView.current
+    DisposableEffect(keepScreenOn, hostView) {
+        val prev = hostView.keepScreenOn
+        hostView.keepScreenOn = keepScreenOn
+        onDispose { hostView.keepScreenOn = prev }
+    }
 
     // Ensure controls are visible when tool changes
     LaunchedEffect(toolState) {
@@ -273,13 +290,39 @@ fun PdfViewerScreen(
                 }
             }
             
-            Log.d("PdfViewerScreen", "Triggering loadPdf for URI: $pdfUri")
-            viewModel.loadPdf(context.applicationContext, pdfUri, "")
+            val savedPage = viewerPrefs.getInt("last_page_${pdfUri.toString().hashCode()}", 0)
+            Log.d("PdfViewerScreen", "Triggering loadPdf for URI: $pdfUri (savedPage=$savedPage)")
+            viewModel.loadPdf(context.applicationContext, pdfUri, "", savedPage = savedPage)
         }
     }
     
     // Handle UI State
     val totalPages = (uiState as? PdfViewerUiState.Loaded)?.totalPages ?: 0
+
+    // Restore last viewed page when document finishes loading
+    var restoredForUri by remember(pdfUri) { mutableStateOf(false) }
+    LaunchedEffect(uiState, pdfUri) {
+        val loaded = uiState as? PdfViewerUiState.Loaded
+        if (loaded != null && pdfUri != null && !restoredForUri) {
+            restoredForUri = true
+            val savedPage = viewerPrefs.getInt("last_page_${pdfUri.toString().hashCode()}", 0)
+            if (savedPage in 1 until loaded.totalPages) {
+                listState.scrollToItem(savedPage)
+            }
+        }
+    }
+
+    // Persist current page index as user scrolls
+    LaunchedEffect(pdfUri, totalPages) {
+        if (pdfUri != null && totalPages > 0) {
+            snapshotFlow { listState.firstVisibleItemIndex }
+                .collect { pageIdx ->
+                    viewerPrefs.edit()
+                        .putInt("last_page_${pdfUri.toString().hashCode()}", pageIdx)
+                        .apply()
+                }
+        }
+    }
 
     LaunchedEffect(uiState) {
         when (val state = uiState) {
@@ -506,13 +549,30 @@ fun PdfViewerScreen(
                                     offsetY = 0f
                                 }
                             )
+                            DropdownMenuItem(
+                                text = { Text(if (keepScreenOn) "Keep Screen On: ON" else "Keep Screen On: OFF") },
+                                leadingIcon = {
+                                    Icon(
+                                        if (keepScreenOn) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                        null
+                                    )
+                                },
+                                onClick = {
+                                    keepScreenOn = !keepScreenOn
+                                    viewerPrefs.edit().putBoolean("keep_screen_on", keepScreenOn).apply()
+                                    showMenu = false
+                                }
+                            )
                             if (pdfUri != null) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.pdf_print)) },
                                     leadingIcon = { Icon(Icons.Default.Print, null) },
                                     onClick = {
                                         showMenu = false
-                                        PrintUtils.printPdf(context, pdfUri, pdfName)
+                                        scope.launch {
+                                            val printUri = viewModel.preparePrintUri(context, pdfUri)
+                                            PrintUtils.printPdf(context, printUri, pdfName)
+                                        }
                                     }
                                 )
                             }
@@ -1543,6 +1603,14 @@ private fun PdfPageWithAnnotations(
         label = "shimmer"
     )
 
+    val baseViewConfig = LocalViewConfiguration.current
+    val relaxedViewConfig = remember(baseViewConfig) {
+        object : ViewConfiguration by baseViewConfig {
+            override val longPressTimeoutMillis: Long
+                get() = maxOf(baseViewConfig.longPressTimeoutMillis, 650L)
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1554,6 +1622,7 @@ private fun PdfPageWithAnnotations(
             )
             .background(MaterialTheme.colorScheme.surface)
     ) {
+        CompositionLocalProvider(LocalViewConfiguration provides relaxedViewConfig) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1566,9 +1635,22 @@ private fun PdfPageWithAnnotations(
                     if ((!isEditMode || selectedTool == AnnotationTool.NONE) && safeBitmap != null) {
                         Modifier.pointerInput(pageIndex, safeBitmap, size) {
                             detectTapGestures(
-                                onTap = {
+                                onTap = { tapOffset ->
                                     if (selectPageIndex != -1) {
                                         onSelectionChange(-1, -1, -1)
+                                    } else if (size.width > 0 && size.height > 0) {
+                                        val normX = tapOffset.x / size.width.toFloat()
+                                        val normY = tapOffset.y / size.height.toFloat()
+                                        scope.launch {
+                                            val links = viewModel.getPageLinks(pageIndex)
+                                            val hit = links.firstOrNull { link ->
+                                                normX in (link.left - 0.015f)..(link.right + 0.015f) &&
+                                                    normY in (link.top - 0.015f)..(link.bottom + 0.015f)
+                                            }
+                                            if (hit != null) {
+                                                listState.animateScrollToItem(hit.targetPageIndex)
+                                            }
+                                        }
                                     }
                                 },
                                 onLongPress = { touchOffset ->
@@ -1922,76 +2004,93 @@ private fun PdfPageWithAnnotations(
                                     if (!isEditMode || selectedTool == AnnotationTool.NONE) return@pointerInput
                                     if (selectedTool == AnnotationTool.NOTE) return@pointerInput
 
-                                    var localStroke = mutableListOf<Offset>()
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        val startPos = down.position
+                                        val localStroke = mutableListOf(startPos)
+                                        var maxDistSq = 0f
+                                        var multiTouch = false
+                                        onCurrentStrokeChange(localStroke.toList())
 
-                                    detectDragGestures(
-                                        onDragStart = { offset ->
-                                            localStroke = mutableListOf(offset)
-                                            onCurrentStrokeChange(localStroke)
-                                        },
-                                        onDrag = { change, _ ->
-                                            change.consume()
-                                            localStroke.add(change.position)
-                                            onCurrentStrokeChange(localStroke.toList())
-                                        },
-                                        onDragEnd = {
-                                            if (localStroke.isNotEmpty()) {
-                                                if (selectedTool == AnnotationTool.ERASER) {
-                                                    val normalizedPoints = localStroke.map {
-                                                        Offset(
-                                                            x = (it.x / size.width).coerceIn(0f, 1f),
-                                                            y = (it.y / size.height).coerceIn(0f, 1f)
-                                                        )
-                                                    }
-                                                    val normalizedWidth = eraserWidth / size.width
-                                                    viewModel.eraseAnnotations(pageIndex, normalizedPoints, normalizedWidth)
-                                                    localStroke = mutableListOf()
-                                                    onCurrentStrokeChange(emptyList())
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    return@detectDragGestures
-                                                }
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            if (event.changes.count { it.pressed } > 1) {
+                                                multiTouch = true
+                                                break
+                                            }
+                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            if (!change.pressed) {
+                                                break
+                                            }
+                                            if (change.position != localStroke.last()) {
+                                                change.consume()
+                                                localStroke.add(change.position)
+                                                val dx = change.position.x - startPos.x
+                                                val dy = change.position.y - startPos.y
+                                                val distSq = dx * dx + dy * dy
+                                                if (distSq > maxDistSq) maxDistSq = distSq
+                                                onCurrentStrokeChange(localStroke.toList())
+                                            }
+                                        }
 
-                                                val rawWidth = when (selectedTool) {
-                                                    AnnotationTool.HIGHLIGHTER -> highlighterWidth
-                                                    AnnotationTool.MARKER -> markerWidth
-                                                    else -> markerWidth
-                                                }
-                                                
-                                                // For highlighter: snap to a clean horizontal rectangle
-                                                val finalPoints = if (selectedTool == AnnotationTool.HIGHLIGHTER && localStroke.size >= 2) {
-                                                    val minX = localStroke.minOf { it.x }
-                                                    val maxX = localStroke.maxOf { it.x }
-                                                    val avgY = localStroke.map { it.y }.average().toFloat()
-                                                    // Create a straight horizontal line at the average Y
-                                                    listOf(Offset(minX, avgY), Offset(maxX, avgY))
-                                                } else {
-                                                    localStroke.toList()
-                                                }
-                                                
-                                                // Normalize all coordinates to [0f, 1f] using size.width/height
-                                                val normalizedPoints = finalPoints.map {
+                                        if (!multiTouch && localStroke.isNotEmpty() &&
+                                            (selectedTool == AnnotationTool.ERASER || maxDistSq >= 64f)
+                                        ) {
+                                            if (selectedTool == AnnotationTool.ERASER) {
+                                                val normalizedPoints = localStroke.map {
                                                     Offset(
                                                         x = (it.x / size.width).coerceIn(0f, 1f),
                                                         y = (it.y / size.height).coerceIn(0f, 1f)
                                                     )
                                                 }
-                                                val normalizedWidth = rawWidth / size.width
-                                                
-                                                onAddAnnotation(
-                                                    AnnotationStroke(
-                                                        pageIndex = pageIndex,
-                                                        tool = selectedTool,
-                                                        color = selectedColor,
-                                                        points = normalizedPoints,
-                                                        strokeWidth = normalizedWidth
-                                                    )
-                                                )
-                                                localStroke = mutableListOf()
+                                                val normalizedWidth = eraserWidth / size.width
+                                                viewModel.eraseAnnotations(pageIndex, normalizedPoints, normalizedWidth)
                                                 onCurrentStrokeChange(emptyList())
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                return@awaitEachGesture
                                             }
+
+                                            val rawWidth = when (selectedTool) {
+                                                AnnotationTool.HIGHLIGHTER -> highlighterWidth
+                                                AnnotationTool.MARKER -> markerWidth
+                                                else -> markerWidth
+                                            }
+
+                                            // For highlighter: snap to a clean horizontal rectangle
+                                            val finalPoints = if (selectedTool == AnnotationTool.HIGHLIGHTER && localStroke.size >= 2) {
+                                                val minX = localStroke.minOf { it.x }
+                                                val maxX = localStroke.maxOf { it.x }
+                                                val avgY = localStroke.map { it.y }.average().toFloat()
+                                                // Create a straight horizontal line at the average Y
+                                                listOf(Offset(minX, avgY), Offset(maxX, avgY))
+                                            } else {
+                                                localStroke.toList()
+                                            }
+
+                                            // Normalize all coordinates to [0f, 1f] using size.width/height
+                                            val normalizedPoints = finalPoints.map {
+                                                Offset(
+                                                    x = (it.x / size.width).coerceIn(0f, 1f),
+                                                    y = (it.y / size.height).coerceIn(0f, 1f)
+                                                )
+                                            }
+                                            val normalizedWidth = rawWidth / size.width
+
+                                            onAddAnnotation(
+                                                AnnotationStroke(
+                                                    pageIndex = pageIndex,
+                                                    tool = selectedTool,
+                                                    color = selectedColor,
+                                                    points = normalizedPoints,
+                                                    strokeWidth = normalizedWidth
+                                                )
+                                            )
+                                            onCurrentStrokeChange(emptyList())
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        } else {
+                                            onCurrentStrokeChange(emptyList())
                                         }
-                                    )
+                                    }
                                 }
                             } else Modifier
                         )
@@ -2102,6 +2201,7 @@ private fun PdfPageWithAnnotations(
                     }
                 }
             }
+        }
         }
     }
 }

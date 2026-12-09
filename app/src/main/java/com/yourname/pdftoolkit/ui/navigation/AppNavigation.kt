@@ -756,6 +756,10 @@ fun AppNavigation(
             composable(Screen.Flatten.route) {
                 FlattenScreen(onNavigateBack = { navController.popBackStack() })
             }
+
+            composable(Screen.InvertPdf.route) {
+                InvertPdfScreen(onNavigateBack = { navController.popBackStack() })
+            }
             
             composable(Screen.SignPdf.route) {
                 SignPdfScreen(onNavigateBack = { navController.popBackStack() })

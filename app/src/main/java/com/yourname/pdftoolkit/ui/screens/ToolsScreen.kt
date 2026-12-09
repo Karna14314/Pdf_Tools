@@ -736,6 +736,14 @@ fun getAllTools(): List<ToolItem> = listOf(
         section = ToolSection.SECURITY,
         screen = Screen.Flatten
     ),
+    ToolItem(
+        id = "invert_pdf",
+        titleResId = R.string.tool_invert_pdf,
+        descResId = R.string.desc_invert_pdf,
+        icon = Icons.Default.InvertColors,
+        section = ToolSection.CONVERT,
+        screen = Screen.InvertPdf
+    ),
     
     // SECTION 5: IMAGE TOOLS (LOW-BLOAT ONLY)
     ToolItem(

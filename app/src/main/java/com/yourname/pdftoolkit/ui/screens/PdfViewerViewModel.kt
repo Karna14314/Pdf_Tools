@@ -55,6 +55,14 @@ import kotlinx.coroutines.yield
 
 data class PageTextData(val text: String, val positions: List<TextPosition>)
 
+data class PdfPageLink(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val targetPageIndex: Int
+)
+
 // Moved from PdfViewerScreen.kt
 enum class AnnotationTool(val displayName: String) {
     NONE("Select"),
@@ -172,11 +180,15 @@ open class PdfViewerViewModel : ViewModel() {
     private var androidPdfPfd: ParcelFileDescriptor? = null
     private val documentMutex = Mutex()
     private var tempFile: File? = null
+    private var decryptedTempFile: File? = null
 
     // Search Cache with LRU eviction (max 20 pages) to prevent OOM
     private val extractedTextCache = object : LinkedHashMap<Int, PageTextData>(20, 0.75f, true) {
         override fun removeEldestEntry(eldest: Map.Entry<Int, PageTextData>) = size > 20
     }
+
+    // Cached internal page links per page
+    private val pageLinksCache = mutableMapOf<Int, List<PdfPageLink>>()
 
     // Search Job Control
     private var searchJob: Job? = null
@@ -325,15 +337,25 @@ open class PdfViewerViewModel : ViewModel() {
                             document = doc
                             pdfRenderer = PDFRenderer(doc)
                             tempFile = createdTempFile // Transfer ownership to instance
-                            if (!doc.isEncrypted) {
+                            var renderFile = fileToLoad
+                            if (doc.isEncrypted) {
                                 try {
-                                    androidPdfPfd = ParcelFileDescriptor.open(fileToLoad, ParcelFileDescriptor.MODE_READ_ONLY)
-                                    androidPdfRenderer = AndroidPdfRenderer(androidPdfPfd!!)
+                                    val decTemp = File.createTempFile("pdf_dec_", ".pdf", context.cacheDir)
+                                    doc.isAllSecurityToBeRemoved = true
+                                    doc.save(decTemp)
+                                    doc.isAllSecurityToBeRemoved = false
+                                    decryptedTempFile = decTemp
+                                    renderFile = decTemp
                                 } catch (e: Exception) {
-                                    Log.e("PdfViewerVM", "Error initializing AndroidPdfRenderer", e)
+                                    doc.isAllSecurityToBeRemoved = false
+                                    Log.w("PdfViewerVM", "Decrypted temp save failed, falling back to PDFBox renderer", e)
                                 }
-                            } else {
-                                Log.i("PdfViewerVM", "Document is encrypted. Using PDFBox PDFRenderer for proper font/stream decryption.")
+                            }
+                            try {
+                                androidPdfPfd = ParcelFileDescriptor.open(renderFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                                androidPdfRenderer = AndroidPdfRenderer(androidPdfPfd!!)
+                            } catch (e: Exception) {
+                                Log.e("PdfViewerVM", "Error initializing AndroidPdfRenderer, using PDFBox fallback", e)
                             }
                         }
 
@@ -864,6 +886,35 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
         // Screen logic handles "Close search" via setTool(PdfTool.None).
     }
 
+    /**
+     * Returns a printable URI that includes any in-memory annotations or text notes.
+     */
+    suspend fun preparePrintUri(context: Context, fallbackUri: Uri): Uri {
+        val currentAnnotations = _annotations.value
+        val currentNotes = _textNotes.value
+        if (currentAnnotations.isEmpty() && currentNotes.isEmpty()) {
+            return fallbackUri
+        }
+        val tempPrintFile = File(context.cacheDir, "print_annotated.pdf")
+        val tempUri = Uri.fromFile(tempPrintFile)
+        saveAnnotations(context, tempUri)
+        val deadline = System.currentTimeMillis() + 30_000L
+        while (System.currentTimeMillis() < deadline) {
+            when (val st = _saveState.value) {
+                is SaveState.Success -> {
+                    _saveState.value = SaveState.Idle
+                    return st.uri
+                }
+                is SaveState.Error -> {
+                    _saveState.value = SaveState.Idle
+                    return fallbackUri
+                }
+                else -> delay(50)
+            }
+        }
+        return fallbackUri
+    }
+
     fun saveAnnotations(context: Context, outputUri: Uri) {
         val currentAnnotations = _annotations.value
         val currentNotes = _textNotes.value
@@ -919,15 +970,25 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
                             PDPageContentStream(destDoc, importedPage, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
                                 val pageHeight = importedPage.mediaBox.height
                                 var currentAlpha = -1f // Initialize with impossible alpha
+                                var currentIsHighlighter: Boolean? = null
 
                                 pageAnnotations.forEach { annotation ->
+                                    val isHighlighter = annotation.tool == AnnotationTool.HIGHLIGHTER
+                                    val targetAlpha = if (isHighlighter) 0.35f else annotation.color.alpha
+
                                     // Set color and alpha
                                     cs.setStrokingColor(annotation.color.red, annotation.color.green, annotation.color.blue)
 
-                                    if (currentAlpha != annotation.color.alpha) {
-                                        currentAlpha = annotation.color.alpha
+                                    if (currentAlpha != targetAlpha || currentIsHighlighter != isHighlighter) {
+                                        currentAlpha = targetAlpha
+                                        currentIsHighlighter = isHighlighter
                                         val graphicsState = PDExtendedGraphicsState()
-                                        graphicsState.strokingAlphaConstant = currentAlpha
+                                        graphicsState.strokingAlphaConstant = targetAlpha
+                                        graphicsState.blendMode = if (isHighlighter) {
+                                            com.tom_roush.pdfbox.pdmodel.graphics.blend.BlendMode.MULTIPLY
+                                        } else {
+                                            com.tom_roush.pdfbox.pdmodel.graphics.blend.BlendMode.NORMAL
+                                        }
                                         cs.setGraphicsStateParameters(graphicsState)
                                     }
 
@@ -1146,6 +1207,7 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
                 _annotations.value = emptyList()
                 _textNotes.value = emptyMap()
                 extractedTextCache.clear()
+                pageLinksCache.clear()
 
                 // GC Hint
                 System.gc()
@@ -1165,10 +1227,11 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
                      androidPdfPfd = null
                  } catch (e: Exception) {}
                  extractedTextCache.clear()
+                pageLinksCache.clear()
                  // When navigating away from a PDF, trim cache to 0 immediately
                  bitmapCache.trimToSize(0)
                  
-                 // Clean up temp file
+                 // Clean up temp files
                 try {
                     if (tempFile?.exists() == true) {
                         tempFile?.delete()
@@ -1177,6 +1240,65 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
                     Log.e("PdfViewerVM", "Error deleting temp file", e)
                 }
                 tempFile = null
+                try {
+                    if (decryptedTempFile?.exists() == true) {
+                        decryptedTempFile?.delete()
+                    }
+                } catch (e: Exception) {
+                    Log.e("PdfViewerVM", "Error deleting decrypted temp file", e)
+                }
+                decryptedTempFile = null
+            }
+        }
+    }
+
+    suspend fun getPageLinks(pageIndex: Int): List<PdfPageLink> {
+        pageLinksCache[pageIndex]?.let { return it }
+        return withContext(Dispatchers.IO) {
+            documentMutex.withLock {
+                pageLinksCache[pageIndex]?.let { return@withLock it }
+                val doc = document ?: return@withLock emptyList()
+                if (pageIndex < 0 || pageIndex >= doc.numberOfPages) return@withLock emptyList()
+                try {
+                    val page = doc.getPage(pageIndex)
+                    val box = page.cropBox ?: page.mediaBox ?: return@withLock emptyList()
+                    val boxWidth = box.width.takeIf { it > 0f } ?: return@withLock emptyList()
+                    val boxHeight = box.height.takeIf { it > 0f } ?: return@withLock emptyList()
+                    val links = page.annotations
+                        ?.filterIsInstance<com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink>()
+                        ?.mapNotNull { link ->
+                            val rect = link.rectangle ?: return@mapNotNull null
+                            val rawDest = link.destination
+                                ?: (link.action as? com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionGoTo)?.destination
+                                ?: return@mapNotNull null
+                            val pageDest = when (rawDest) {
+                                is com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageDestination -> rawDest
+                                is com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDNamedDestination ->
+                                    doc.documentCatalog?.findNamedDestinationPage(rawDest)
+                                else -> null
+                            } ?: return@mapNotNull null
+                            val targetIndex = pageDest.retrievePageNumber().takeIf { it >= 0 }
+                                ?: pageDest.page?.let { doc.pages.indexOf(it) }?.takeIf { it >= 0 }
+                                ?: return@mapNotNull null
+                            if (targetIndex !in 0 until doc.numberOfPages) return@mapNotNull null
+                            val left = ((rect.lowerLeftX - box.lowerLeftX) / boxWidth).coerceIn(0f, 1f)
+                            val right = ((rect.upperRightX - box.lowerLeftX) / boxWidth).coerceIn(0f, 1f)
+                            val top = (1f - ((rect.upperRightY - box.lowerLeftY) / boxHeight)).coerceIn(0f, 1f)
+                            val bottom = (1f - ((rect.lowerLeftY - box.lowerLeftY) / boxHeight)).coerceIn(0f, 1f)
+                            PdfPageLink(
+                                left = minOf(left, right),
+                                top = minOf(top, bottom),
+                                right = maxOf(left, right),
+                                bottom = maxOf(top, bottom),
+                                targetPageIndex = targetIndex
+                            )
+                        } ?: emptyList()
+                    pageLinksCache[pageIndex] = links
+                    links
+                } catch (e: Exception) {
+                    Log.w("PdfViewerVM", "Failed to read links for page $pageIndex", e)
+                    emptyList()
+                }
             }
         }
     }

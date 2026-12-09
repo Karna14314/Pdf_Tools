@@ -39,6 +39,7 @@ import com.yourname.pdftoolkit.data.HistoryManager
 import com.yourname.pdftoolkit.data.SafUriManager
 import com.yourname.pdftoolkit.data.OperationType
 import com.yourname.pdftoolkit.domain.operations.ImageConverter
+import com.yourname.pdftoolkit.domain.operations.PageOrientation
 import com.yourname.pdftoolkit.domain.operations.PageSize
 import com.yourname.pdftoolkit.ui.components.*
 import com.yourname.pdftoolkit.util.CropHelper
@@ -72,6 +73,7 @@ fun ConvertScreen(
     // State
     var selectedImages by remember { mutableStateOf<List<ImageInfo>>(emptyList()) }
     var pageSize by remember { mutableStateOf(PageSize.A4) }
+    var pageOrientation by remember { mutableStateOf(PageOrientation.AUTO) }
     var quality by remember { mutableStateOf(85f) }
     var isProcessing by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(0f) }
@@ -147,6 +149,7 @@ fun ConvertScreen(
                             outputStream = outputStream,
                             pageSize = pageSize,
                             quality = quality.toInt(),
+                            orientation = pageOrientation,
                             onProgress = { progress = it }
                         )
                         
@@ -195,6 +198,7 @@ fun ConvertScreen(
                             outputStream = outputResult.outputStream,
                             pageSize = pageSize,
                             quality = quality.toInt(),
+                            orientation = pageOrientation,
                             onProgress = { progress = it }
                         )
                         
@@ -465,6 +469,32 @@ fun ConvertScreen(
                                             )
                                         }
                                     }
+
+                                    if (pageSize != PageSize.FIT_IMAGE) {
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        Text(
+                                            text = "Orientation",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            PageOrientation.entries.forEach { orient ->
+                                                FilterChip(
+                                                    selected = pageOrientation == orient,
+                                                    onClick = { pageOrientation = orient },
+                                                    label = {
+                                                        Text(
+                                                            orient.name.lowercase().replaceFirstChar { it.uppercase() }
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -617,7 +647,18 @@ fun ConvertScreen(
             onAction = resultUri?.let { uri ->
                 { scope.launch(Dispatchers.IO) { FileOpener.openPdf(context, uri) } }
             },
-            actionText = stringResource(R.string.action_open_pdf)
+            actionText = stringResource(R.string.action_open_pdf),
+            currentFileName = resultUri?.lastPathSegment,
+            onRename = if (!useCustomLocation) {
+                { newName ->
+                    resultUri?.let { uri ->
+                        OutputFolderManager.renameOutputUri(context, uri, newName)?.let { renamed ->
+                            resultUri = renamed.contentUri
+                            resultMessage = resultMessage.replace(uri.lastPathSegment ?: "", renamed.fileName)
+                        }
+                    }
+                }
+            } else null
         )
     }
 }

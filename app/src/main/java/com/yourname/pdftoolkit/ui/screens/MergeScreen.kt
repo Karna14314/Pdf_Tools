@@ -426,7 +426,18 @@ fun MergeScreen(
             onAction = resultUri?.let { uri ->
                 { scope.launch(Dispatchers.IO) { FileOpener.openPdf(context, uri) } }
             },
-            actionText = stringResource(R.string.action_open_pdf)
+            actionText = stringResource(R.string.action_open_pdf),
+            currentFileName = resultUri?.lastPathSegment,
+            onRename = if (!useCustomLocation) {
+                { newName ->
+                    resultUri?.let { uri ->
+                        OutputFolderManager.renameOutputUri(context, uri, newName)?.let { renamed ->
+                            resultUri = renamed.contentUri
+                            resultMessage = resultMessage.replace(uri.lastPathSegment ?: "", renamed.fileName)
+                        }
+                    }
+                }
+            } else null
         )
     }
 }

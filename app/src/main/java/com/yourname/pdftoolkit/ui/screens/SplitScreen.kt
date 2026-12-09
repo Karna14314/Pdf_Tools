@@ -620,7 +620,18 @@ fun SplitScreen(
             onAction = resultUris.firstOrNull()?.let { uri ->
                 { scope.launch(Dispatchers.IO) { FileOpener.openPdf(context, uri) } }
             },
-            actionText = stringResource(R.string.action_open_pdf)
+            actionText = stringResource(R.string.action_open_pdf),
+            currentFileName = resultUris.firstOrNull()?.lastPathSegment,
+            onRename = if (!useCustomLocation && resultUris.size == 1) {
+                { newName ->
+                    resultUris.firstOrNull()?.let { uri ->
+                        OutputFolderManager.renameOutputUri(context, uri, newName)?.let { renamed ->
+                            resultUris = listOf(renamed.contentUri)
+                            resultMessage = resultMessage.replace(uri.lastPathSegment ?: "", renamed.fileName)
+                        }
+                    }
+                }
+            } else null
         )
     }
     

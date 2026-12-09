@@ -10,6 +10,7 @@ import androidx.core.content.FileProvider
 import com.yourname.pdftoolkit.data.FileManager
 import java.io.File
 import java.io.FileOutputStream
+import java.io.FilterOutputStream
 import java.io.OutputStream
 
 /**
@@ -65,9 +66,6 @@ object OutputFolderManager {
             // Create the file
             file.createNewFile()
             
-            // Notify MediaStore so file appears in file managers immediately
-            notifyMediaStore(context, file)
-            
             // Get content URI via FileProvider
             val contentUri = FileProvider.getUriForFile(
                 context,
@@ -83,6 +81,8 @@ object OutputFolderManager {
     
     /**
      * Create an output stream for writing to a file in the app's folder.
+     * Notifies MediaStore only after the stream is flushed and closed so files
+     * are never indexed with 0 bytes.
      */
     fun createOutputStream(
         context: Context,
@@ -90,10 +90,29 @@ object OutputFolderManager {
     ): OutputStreamResult? {
         return try {
             val outputFile = createOutputFile(context, fileName) ?: return null
-            val outputStream = FileOutputStream(outputFile.file)
+            val appContext = context.applicationContext
+            val rawStream = FileOutputStream(outputFile.file)
+            val wrappedStream = object : FilterOutputStream(rawStream) {
+                private var closed = false
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    out.write(b, off, len)
+                }
+                override fun close() {
+                    if (closed) return
+                    closed = true
+                    try {
+                        out.flush()
+                    } finally {
+                        super.close()
+                        if (outputFile.file.exists() && outputFile.file.length() > 0L) {
+                            notifyMediaStore(appContext, outputFile.file)
+                        }
+                    }
+                }
+            }
             
             OutputStreamResult(
-                outputStream = outputStream,
+                outputStream = wrappedStream,
                 outputFile = outputFile
             )
         } catch (e: Exception) {
@@ -270,7 +289,58 @@ object OutputFolderManager {
             false
         }
     }
+
+    /**
+     * Rename an output file in the app's output folder and return its new FileProvider URI & display name.
+     */
+    fun renameOutputFile(
+        context: Context,
+        oldFile: File,
+        desiredName: String
+    ): OutputFile? {
+        return try {
+            if (!oldFile.exists()) return null
+            val folder = oldFile.parentFile ?: return null
+            val sanitized = desiredName.trim()
+                .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                .let { if (it.endsWith(".pdf", ignoreCase = true)) it else "$it.pdf" }
+            if (sanitized.isBlank() || sanitized == ".pdf") return null
+            val uniqueName = if (sanitized == oldFile.name) sanitized else generateUniqueFileName(folder, sanitized)
+            val newFile = File(folder, uniqueName)
+            if (oldFile.renameTo(newFile)) {
+                notifyMediaStore(context, newFile)
+                val contentUri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.provider",
+                    newFile
+                )
+                OutputFile(newFile, contentUri, uniqueName)
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
     
+    /**
+     * Rename an output file by its FileProvider content URI inside the app's output folder.
+     */
+    fun renameOutputUri(
+        context: Context,
+        uri: Uri,
+        desiredName: String
+    ): OutputFile? {
+        return try {
+            val folder = getOutputFolder(context) ?: return null
+            val currentName = uri.lastPathSegment ?: return null
+            val oldFile = File(folder, currentName)
+            renameOutputFile(context, oldFile, desiredName)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     /**
      * Get total size of all files in output folder.
      */

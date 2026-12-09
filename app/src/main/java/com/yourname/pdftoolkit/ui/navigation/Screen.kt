@@ -60,6 +60,7 @@ sealed class Screen(val route: String) {
     object ExtractText : Screen("extract_text")
     object Watermark : Screen("watermark")
     object Flatten : Screen("flatten")
+    object InvertPdf : Screen("invert_pdf")
     object SignPdf : Screen("sign_pdf")
     object FillForms : Screen("fill_forms")
     object Annotate : Screen("annotate")
@@ -113,6 +114,7 @@ sealed class Screen(val route: String) {
                 "page_numbers" -> PageNumber
                 "metadata" -> Metadata
                 "flatten" -> Flatten
+                "invert_pdf" -> InvertPdf
                 "annotate" -> Annotate
                 "fill_forms" -> FillForms
                 "repair" -> Repair

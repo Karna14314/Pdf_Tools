@@ -472,6 +472,7 @@ fun SettingsScreen(
                                     text = when (theme) {
                                         ThemeMode.LIGHT -> "Always use light theme"
                                         ThemeMode.DARK -> "Always use dark theme"
+                                        ThemeMode.AMOLED -> "Pure black theme for OLED screens"
                                         ThemeMode.SYSTEM -> "Follow system settings"
                                     },
                                     style = MaterialTheme.typography.bodySmall,

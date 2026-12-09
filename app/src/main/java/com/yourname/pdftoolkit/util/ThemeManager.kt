@@ -8,6 +8,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 
 /**
@@ -16,6 +19,7 @@ import kotlinx.coroutines.flow.map
 enum class ThemeMode(val value: Int, val displayName: String) {
     LIGHT(AppCompatDelegate.MODE_NIGHT_NO, "Light"),
     DARK(AppCompatDelegate.MODE_NIGHT_YES, "Dark"),
+    AMOLED(100, "AMOLED Black"),
     SYSTEM(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM, "System Default");
     
     companion object {
@@ -33,6 +37,9 @@ object ThemeManager {
     
     private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "theme_preferences")
     private val THEME_MODE_KEY = intPreferencesKey("theme_mode")
+
+    private val _isAmoledMode = MutableStateFlow(false)
+    val isAmoledMode: StateFlow<Boolean> = _isAmoledMode.asStateFlow()
     
     /**
      * Get the current theme mode as a Flow.
@@ -64,7 +71,13 @@ object ThemeManager {
      * @param themeMode The theme mode to apply
      */
     fun applyTheme(themeMode: ThemeMode) {
-        AppCompatDelegate.setDefaultNightMode(themeMode.value)
+        _isAmoledMode.value = (themeMode == ThemeMode.AMOLED)
+        val nightMode = if (themeMode == ThemeMode.AMOLED) {
+            AppCompatDelegate.MODE_NIGHT_YES
+        } else {
+            themeMode.value
+        }
+        AppCompatDelegate.setDefaultNightMode(nightMode)
     }
     
     /**

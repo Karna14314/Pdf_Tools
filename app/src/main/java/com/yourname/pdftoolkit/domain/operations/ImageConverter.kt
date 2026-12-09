@@ -3,7 +3,10 @@ package com.yourname.pdftoolkit.domain.operations
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -15,6 +18,8 @@ import com.tom_roush.pdfbox.rendering.PDFRenderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
+import java.io.File
+import java.io.FileOutputStream
 import java.io.OutputStream
 
 /**
@@ -22,9 +27,16 @@ import java.io.OutputStream
  */
 enum class PageSize(val rectangle: PDRectangle) {
     A4(PDRectangle.A4),
+    A3(PDRectangle.A3),
     LETTER(PDRectangle.LETTER),
     LEGAL(PDRectangle.LEGAL),
     FIT_IMAGE(PDRectangle.A4) // Will be adjusted to fit image
+}
+
+enum class PageOrientation {
+    AUTO,
+    PORTRAIT,
+    LANDSCAPE
 }
 
 /**
@@ -59,6 +71,7 @@ class ImageConverter {
         outputStream: OutputStream,
         pageSize: PageSize = PageSize.A4,
         quality: Int = 85,
+        orientation: PageOrientation = PageOrientation.AUTO,
         onProgress: (Float) -> Unit = {}
     ): Result<Int> = withContext(Dispatchers.IO) {
         if (imageUris.isEmpty()) {
@@ -77,7 +90,7 @@ class ImageConverter {
                     )
                 
                 try {
-                    addImageAsPage(document, bitmap, pageSize)
+                    addImageAsPage(document, bitmap, pageSize, orientation)
                 } finally {
                     bitmap.recycle()
                 }
@@ -120,15 +133,61 @@ class ImageConverter {
     ): Result<Int> = withContext(Dispatchers.IO) {
         var document: PDDocument? = null
         var renderer: PDFRenderer? = null
+        var androidRenderer: PdfRenderer? = null
+        var pfd: ParcelFileDescriptor? = null
+        var tempPdfFile: File? = null
+        var decryptedTempFile: File? = null
         
         try {
-            val inputStream = context.contentResolver.openInputStream(inputUri)
-                ?: return@withContext Result.failure(
+            val sourceFile: File = if (inputUri.scheme == "file" && inputUri.path != null) {
+                File(inputUri.path!!)
+            } else {
+                val temp = File.createTempFile("img_conv_", ".pdf", context.cacheDir)
+                context.contentResolver.openInputStream(inputUri)?.use { input ->
+                    FileOutputStream(temp).use { output -> input.copyTo(output) }
+                } ?: return@withContext Result.failure(
                     IllegalStateException("Cannot open input file")
                 )
-            
-            document = PDDocument.load(inputStream, MemoryUsageSetting.setupTempFileOnly())
-            val totalPages = document.numberOfPages
+                tempPdfFile = temp
+                temp
+            }
+
+            // Try native Android PdfRenderer (PDFium) first so non-embedded CJK/system fonts render accurately.
+            try {
+                pfd = ParcelFileDescriptor.open(sourceFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                androidRenderer = PdfRenderer(pfd)
+            } catch (_: Exception) {
+                try { pfd?.close() } catch (_: Exception) {}
+                pfd = null
+                androidRenderer = null
+            }
+
+            val totalPages: Int
+            if (androidRenderer != null) {
+                totalPages = androidRenderer.pageCount
+            } else {
+                document = PDDocument.load(sourceFile, MemoryUsageSetting.setupTempFileOnly())
+                totalPages = document.numberOfPages
+                if (totalPages > 0 && document.isEncrypted) {
+                    try {
+                        val decTemp = File.createTempFile("img_conv_dec_", ".pdf", context.cacheDir)
+                        document.isAllSecurityToBeRemoved = true
+                        document.save(decTemp)
+                        document.isAllSecurityToBeRemoved = false
+                        decryptedTempFile = decTemp
+                        pfd = ParcelFileDescriptor.open(decTemp, ParcelFileDescriptor.MODE_READ_ONLY)
+                        androidRenderer = PdfRenderer(pfd)
+                    } catch (_: Exception) {
+                        document.isAllSecurityToBeRemoved = false
+                        try { pfd?.close() } catch (_: Exception) {}
+                        pfd = null
+                        androidRenderer = null
+                    }
+                }
+                if (androidRenderer == null && totalPages > 0) {
+                    renderer = PDFRenderer(document)
+                }
+            }
             
             if (totalPages == 0) {
                 return@withContext Result.failure(
@@ -136,7 +195,6 @@ class ImageConverter {
                 )
             }
             
-            renderer = PDFRenderer(document)
             val pagesToConvert = pageNumbers ?: (1..totalPages).toList()
             
             // Validate page numbers
@@ -150,11 +208,23 @@ class ImageConverter {
             // Process pages ONE AT A TIME to prevent OOM
             pagesToConvert.forEachIndexed { index, pageNum ->
                 try {
-                    // Capture renderer in local variable for smart cast
-                    val pdfRenderer = renderer ?: throw IllegalStateException("PDFRenderer is null")
-                    
-                    // Render page at requested DPI
-                    val sourceBitmap = pdfRenderer.renderImageWithDPI(pageNum - 1, dpi.toFloat())
+                    val sourceBitmap: Bitmap = if (androidRenderer != null) {
+                        val page = androidRenderer.openPage(pageNum - 1)
+                        try {
+                            val scale = dpi / 72f
+                            val w = (page.width * scale).toInt().coerceAtLeast(1)
+                            val h = (page.height * scale).toInt().coerceAtLeast(1)
+                            val bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            bm.eraseColor(Color.WHITE)
+                            page.render(bm, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            bm
+                        } finally {
+                            page.close()
+                        }
+                    } else {
+                        val pdfRenderer = renderer ?: throw IllegalStateException("PDFRenderer is null")
+                        pdfRenderer.renderImageWithDPI(pageNum - 1, dpi.toFloat())
+                    }
                     
                     // Convert to RGB_565 to halve memory usage
                     val bitmap = if (sourceBitmap.config != Bitmap.Config.RGB_565) {
@@ -201,7 +271,11 @@ class ImageConverter {
             Result.failure(e)
         } finally {
             renderer = null
+            try { androidRenderer?.close() } catch (_: Exception) {}
+            try { pfd?.close() } catch (_: Exception) {}
             document?.close()
+            try { tempPdfFile?.delete() } catch (_: Exception) {}
+            try { decryptedTempFile?.delete() } catch (_: Exception) {}
         }
     }
     
@@ -246,42 +320,72 @@ class ImageConverter {
     private fun addImageAsPage(
         document: PDDocument,
         bitmap: Bitmap,
-        pageSize: PageSize
+        pageSize: PageSize,
+        orientation: PageOrientation = PageOrientation.AUTO
     ) {
-        val pageRect = if (pageSize == PageSize.FIT_IMAGE) {
-            // Create page that fits the image
+        val baseRect = if (pageSize == PageSize.FIT_IMAGE) {
             PDRectangle(bitmap.width.toFloat(), bitmap.height.toFloat())
         } else {
-            pageSize.rectangle
+            val rect = pageSize.rectangle
+            val wantLandscape = when (orientation) {
+                PageOrientation.LANDSCAPE -> true
+                PageOrientation.PORTRAIT -> false
+                PageOrientation.AUTO -> bitmap.width > bitmap.height
+            }
+            if (wantLandscape && rect.height > rect.width) {
+                PDRectangle(rect.height, rect.width)
+            } else if (!wantLandscape && rect.width > rect.height) {
+                PDRectangle(rect.height, rect.width)
+            } else {
+                rect
+            }
         }
+        val pageRect = baseRect
         
         val page = PDPage(pageRect)
         document.addPage(page)
-        
-        // Use JPEGFactory for large images to save memory, LosslessFactory for small ones
-        val pixelCount = bitmap.width * bitmap.height
-        val pdImage = if (pixelCount > 1024 * 1024) { // > 1MP use JPEG
-            JPEGFactory.createFromImage(document, bitmap, 0.9f)
+
+        // Composite transparent images onto a white background so alpha doesn't turn black.
+        val opaqueBitmap = if (bitmap.hasAlpha()) {
+            val flattened = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(flattened)
+            canvas.drawColor(Color.WHITE)
+            canvas.drawBitmap(bitmap, 0f, 0f, null)
+            flattened
         } else {
-            LosslessFactory.createFromImage(document, bitmap)
+            bitmap
         }
-        
-        // Calculate scaling to fit the page while maintaining aspect ratio
-        val pageWidth = pageRect.width
-        val pageHeight = pageRect.height
-        val imageWidth = bitmap.width.toFloat()
-        val imageHeight = bitmap.height.toFloat()
-        
-        val scale = minOf(pageWidth / imageWidth, pageHeight / imageHeight)
-        val scaledWidth = imageWidth * scale
-        val scaledHeight = imageHeight * scale
-        
-        // Center the image on the page
-        val x = (pageWidth - scaledWidth) / 2
-        val y = (pageHeight - scaledHeight) / 2
-        
-        PDPageContentStream(document, page).use { contentStream ->
-            contentStream.drawImage(pdImage, x, y, scaledWidth, scaledHeight)
+
+        try {
+            // Use JPEGFactory for large images to save memory, LosslessFactory for small ones
+            val pixelCount = opaqueBitmap.width * opaqueBitmap.height
+            val pdImage = if (pixelCount > 1024 * 1024) { // > 1MP use JPEG
+                JPEGFactory.createFromImage(document, opaqueBitmap, 0.9f)
+            } else {
+                LosslessFactory.createFromImage(document, opaqueBitmap)
+            }
+
+            // Calculate scaling to fit the page while maintaining aspect ratio
+            val pageWidth = pageRect.width
+            val pageHeight = pageRect.height
+            val imageWidth = opaqueBitmap.width.toFloat()
+            val imageHeight = opaqueBitmap.height.toFloat()
+
+            val scale = minOf(pageWidth / imageWidth, pageHeight / imageHeight)
+            val scaledWidth = imageWidth * scale
+            val scaledHeight = imageHeight * scale
+
+            // Center the image on the page
+            val x = (pageWidth - scaledWidth) / 2
+            val y = (pageHeight - scaledHeight) / 2
+
+            PDPageContentStream(document, page).use { contentStream ->
+                contentStream.drawImage(pdImage, x, y, scaledWidth, scaledHeight)
+            }
+        } finally {
+            if (opaqueBitmap !== bitmap && !opaqueBitmap.isRecycled) {
+                opaqueBitmap.recycle()
+            }
         }
     }
 }

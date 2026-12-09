@@ -7,6 +7,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -185,8 +186,50 @@ fun ResultDialog(
     message: String,
     onDismiss: () -> Unit,
     onAction: (() -> Unit)? = null,
-    actionText: String = "Open"
+    actionText: String = "Open",
+    currentFileName: String? = null,
+    onRename: ((String) -> Unit)? = null
 ) {
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var renameText by remember(currentFileName) {
+        mutableStateOf(currentFileName?.removeSuffix(".pdf") ?: "")
+    }
+
+    if (showRenameDialog && onRename != null) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text("Rename Output File") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text("File name") },
+                    suffix = { Text(".pdf") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (renameText.isNotBlank()) {
+                            onRename(renameText.trim())
+                        }
+                        showRenameDialog = false
+                    },
+                    enabled = renameText.isNotBlank()
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
     Dialog(onDismissRequest = onDismiss) {
         Card(
             modifier = Modifier
@@ -230,6 +273,22 @@ fun ResultDialog(
                 )
                 
                 Spacer(modifier = Modifier.height(24.dp))
+
+                if (isSuccess && onRename != null) {
+                    TextButton(
+                        onClick = { showRenameDialog = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Rename File")
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
                 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

@@ -434,19 +434,49 @@ class PdfScanner(private val context: Context) {
         val pixels = IntArray(width * height)
         grayscale.getPixels(pixels, 0, width, 0, 0, width, height)
 
-        val threshold = manualThreshold?.coerceIn(0, 255)
+        val otsuThreshold = manualThreshold?.coerceIn(0, 255)
             ?: calculateOtsuThreshold(pixels)
 
-        for (i in pixels.indices) {
-            val pixel = pixels[i]
-            // For grayscale images, R=G=B. Extracting red component is sufficient.
-            // Using bitwise operations for performance: (pixel >> 16) & 0xFF
-            val gray = (pixel shr 16) and 0xFF
-
-            pixels[i] = if (gray > threshold) {
-                android.graphics.Color.WHITE
-            } else {
-                android.graphics.Color.BLACK
+        if (manualThreshold != null) {
+            for (i in pixels.indices) {
+                val gray = (pixels[i] shr 16) and 0xFF
+                pixels[i] = if (gray > otsuThreshold) android.graphics.Color.WHITE else android.graphics.Color.BLACK
+            }
+        } else {
+            // Integral image local adaptive threshold (Bradley-Roth) blended with Otsu
+            // so uneven shadows don't turn entire regions pure black (#121).
+            val integral = LongArray(width * height)
+            for (y in 0 until height) {
+                var rowSum = 0L
+                val rowOffset = y * width
+                for (x in 0 until width) {
+                    val gray = (pixels[rowOffset + x] shr 16) and 0xFF
+                    rowSum += gray
+                    integral[rowOffset + x] = if (y == 0) rowSum else integral[(y - 1) * width + x] + rowSum
+                }
+            }
+            val radius = (minOf(width, height) / 16).coerceIn(8, 64)
+            for (y in 0 until height) {
+                val y1 = (y - radius).coerceAtLeast(0)
+                val y2 = (y + radius).coerceAtMost(height - 1)
+                val rowOffset = y * width
+                for (x in 0 until width) {
+                    val x1 = (x - radius).coerceAtLeast(0)
+                    val x2 = (x + radius).coerceAtMost(width - 1)
+                    val count = (x2 - x1 + 1) * (y2 - y1 + 1)
+                    var sum = integral[y2 * width + x2]
+                    if (y1 > 0) sum -= integral[(y1 - 1) * width + x2]
+                    if (x1 > 0) sum -= integral[y2 * width + (x1 - 1)]
+                    if (y1 > 0 && x1 > 0) sum += integral[(y1 - 1) * width + (x1 - 1)]
+                    val localMean = (sum / count).toInt()
+                    val localCutoff = (localMean * 0.88f).toInt()
+                    val gray = (pixels[rowOffset + x] shr 16) and 0xFF
+                    pixels[rowOffset + x] = if (gray > localCutoff && gray > (otsuThreshold * 0.5f).toInt()) {
+                        android.graphics.Color.WHITE
+                    } else {
+                        android.graphics.Color.BLACK
+                    }
+                }
             }
         }
 

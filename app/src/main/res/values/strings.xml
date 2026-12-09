@@ -664,4 +664,8 @@ Saved to: %1$s</string>
     <!-- Print & Imposition Studio -->
     <string name="tool_print_studio">Print Studio</string>
     <string name="desc_print_studio">Booklets, N-up grids, cards, bleeds and crop marks</string>
+
+    <!-- Invert PDF -->
+    <string name="tool_invert_pdf">Invert PDF</string>
+    <string name="desc_invert_pdf">Invert PDF page colors for dark-mode reading</string>
 </resources>
