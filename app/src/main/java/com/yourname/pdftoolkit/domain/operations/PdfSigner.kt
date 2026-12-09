@@ -113,6 +113,7 @@ class PdfSigner(private val context: Context) {
         signatureData: SignatureData,
         placement: SignaturePlacement,
         extras: SignatureExtras = SignatureExtras(),
+        targetPages: List<Int>? = null,
         progressCallback: (Int) -> Unit = {}
     ): SignatureResult = withContext(Dispatchers.IO) {
         var document: PDDocument? = null
@@ -131,9 +132,11 @@ class PdfSigner(private val context: Context) {
             inputStream.close()
             
             progressCallback(20)
-            
-            // Validate page index
-            if (placement.pageIndex < 0 || placement.pageIndex >= document.numberOfPages) {
+
+            val pagesToSign = (targetPages?.takeIf { it.isNotEmpty() } ?: listOf(placement.pageIndex))
+                .distinct()
+                .filter { it in 0 until document.numberOfPages }
+            if (pagesToSign.isEmpty()) {
                 document.close()
                 return@withContext SignatureResult(
                     success = false,
@@ -152,18 +155,15 @@ class PdfSigner(private val context: Context) {
             )
             
             progressCallback(40)
-            
-            // Get the target page
-            val page = document.getPage(placement.pageIndex)
-            
-            // Add signature image to the page
-            addSignatureToPage(document, page, signatureBitmap, placement)
-            
-            progressCallback(60)
-            
-            // Add extras (date, name, initials)
-            if (extras.addDate || extras.addName || extras.addInitials) {
-                addSignatureExtras(document, page, placement, extras)
+
+            pagesToSign.forEachIndexed { idx, pageIdx ->
+                val page = document.getPage(pageIdx)
+                val pagePlacement = placement.copy(pageIndex = pageIdx)
+                addSignatureToPage(document, page, signatureBitmap, pagePlacement)
+                if (extras.addDate || extras.addName || extras.addInitials) {
+                    addSignatureExtras(document, page, pagePlacement, extras)
+                }
+                progressCallback(40 + ((idx + 1) * 40 / pagesToSign.size))
             }
             
             progressCallback(80)
@@ -204,6 +204,7 @@ class PdfSigner(private val context: Context) {
         savedSignature: SavedSignature,
         placement: SignaturePlacement,
         extras: SignatureExtras = SignatureExtras(),
+        targetPages: List<Int>? = null,
         progressCallback: (Int) -> Unit = {}
     ): SignatureResult = withContext(Dispatchers.IO) {
         var document: PDDocument? = null
@@ -239,9 +240,11 @@ class PdfSigner(private val context: Context) {
             inputStream.close()
             
             progressCallback(40)
-            
-            // Validate page index
-            if (placement.pageIndex < 0 || placement.pageIndex >= document.numberOfPages) {
+
+            val pagesToSign = (targetPages?.takeIf { it.isNotEmpty() } ?: listOf(placement.pageIndex))
+                .distinct()
+                .filter { it in 0 until document.numberOfPages }
+            if (pagesToSign.isEmpty()) {
                 signatureBitmap.recycle()
                 document.close()
                 return@withContext SignatureResult(
@@ -249,9 +252,7 @@ class PdfSigner(private val context: Context) {
                     errorMessage = "Invalid page number"
                 )
             }
-            
-            val page = document.getPage(placement.pageIndex)
-            
+
             // Scale bitmap to fit placement size
             val scaledBitmap = Bitmap.createScaledBitmap(
                 signatureBitmap,
@@ -260,15 +261,16 @@ class PdfSigner(private val context: Context) {
                 true
             )
             signatureBitmap.recycle()
-            
+
             progressCallback(60)
-            
-            // Add signature to page
-            addSignatureToPage(document, page, scaledBitmap, placement)
-            
-            // Add extras
-            if (extras.addDate || extras.addName || extras.addInitials) {
-                addSignatureExtras(document, page, placement, extras)
+
+            pagesToSign.forEach { pageIdx ->
+                val page = document.getPage(pageIdx)
+                val pagePlacement = placement.copy(pageIndex = pageIdx)
+                addSignatureToPage(document, page, scaledBitmap, pagePlacement)
+                if (extras.addDate || extras.addName || extras.addInitials) {
+                    addSignatureExtras(document, page, pagePlacement, extras)
+                }
             }
             
             progressCallback(80)

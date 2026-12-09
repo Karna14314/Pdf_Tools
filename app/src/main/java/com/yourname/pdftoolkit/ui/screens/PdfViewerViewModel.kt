@@ -68,6 +68,9 @@ enum class AnnotationTool(val displayName: String) {
     NONE("Select"),
     HIGHLIGHTER("Highlighter"),
     MARKER("Marker"),
+    TEXT("Text"),
+    IMAGE("Image"),
+    REDACT("Redact"),
     NOTE("Note"),
     ERASER("Eraser")
 }
@@ -76,6 +79,35 @@ data class TextNote(
     val text: String,
     val x: Float,
     val y: Float
+)
+
+data class PdfTextOverlay(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val pageIndex: Int,
+    val x: Float,
+    val y: Float,
+    val text: String,
+    val fontSizePt: Float = 16f,
+    val color: Color = Color.Black
+)
+
+data class PdfImageOverlay(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val pageIndex: Int,
+    val x: Float,
+    val y: Float,
+    val widthNorm: Float = 0.35f,
+    val heightNorm: Float = 0.2f,
+    val uri: Uri
+)
+
+data class PdfRedactionBox(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val pageIndex: Int,
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
 )
 
 data class AnnotationStroke(
@@ -142,7 +174,7 @@ open class PdfViewerViewModel : ViewModel() {
     private val _selectedAnnotationTool = MutableStateFlow(AnnotationTool.NONE)
     open val selectedAnnotationTool: StateFlow<AnnotationTool> = _selectedAnnotationTool.asStateFlow()
 
-    private val _selectedColor = MutableStateFlow(Color.Yellow)
+    private val _selectedColor = MutableStateFlow(Color(0xFFFFEE00))
     open val selectedColor: StateFlow<Color> = _selectedColor.asStateFlow()
 
     private val _annotations = MutableStateFlow<List<AnnotationStroke>>(emptyList())
@@ -150,6 +182,37 @@ open class PdfViewerViewModel : ViewModel() {
 
     private val _textNotes = MutableStateFlow<Map<Int, List<TextNote>>>(emptyMap())
     open val textNotes: StateFlow<Map<Int, List<TextNote>>> = _textNotes.asStateFlow()
+
+    private val _textOverlays = MutableStateFlow<List<PdfTextOverlay>>(emptyList())
+    open val textOverlays: StateFlow<List<PdfTextOverlay>> = _textOverlays.asStateFlow()
+
+    private val _imageOverlays = MutableStateFlow<List<PdfImageOverlay>>(emptyList())
+    open val imageOverlays: StateFlow<List<PdfImageOverlay>> = _imageOverlays.asStateFlow()
+
+    private val _redactions = MutableStateFlow<List<PdfRedactionBox>>(emptyList())
+    open val redactions: StateFlow<List<PdfRedactionBox>> = _redactions.asStateFlow()
+
+    private sealed class EditHistoryEntry {
+        data class Stroke(val stroke: AnnotationStroke) : EditHistoryEntry()
+        data class Note(val pageIndex: Int, val note: TextNote) : EditHistoryEntry()
+        data class TextItem(val item: PdfTextOverlay) : EditHistoryEntry()
+        data class ImageItem(val item: PdfImageOverlay) : EditHistoryEntry()
+        data class RedactItem(val item: PdfRedactionBox) : EditHistoryEntry()
+    }
+
+    private val undoStack = mutableListOf<EditHistoryEntry>()
+    private val redoStack = mutableListOf<EditHistoryEntry>()
+
+    private val _canUndo = MutableStateFlow(false)
+    open val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
+
+    private val _canRedo = MutableStateFlow(false)
+    open val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
+
+    private fun syncUndoRedoFlags() {
+        _canUndo.value = undoStack.isNotEmpty() || _annotations.value.isNotEmpty() || _textNotes.value.isNotEmpty()
+        _canRedo.value = redoStack.isNotEmpty()
+    }
 
     // Stroke width configurations for each drawing tool
     private val _highlighterWidth = MutableStateFlow(20f)
@@ -455,29 +518,132 @@ open class PdfViewerViewModel : ViewModel() {
 
     fun addAnnotation(stroke: AnnotationStroke) {
         if (_annotations.value.size > 500) throw OutOfMemoryError("PDF has too many annotations to process at once")
-        val currentList = _annotations.value.toMutableList()
-        currentList.add(stroke)
-        _annotations.value = currentList
+        _annotations.value = _annotations.value + stroke
+        undoStack.add(EditHistoryEntry.Stroke(stroke))
+        redoStack.clear()
+        syncUndoRedoFlags()
     }
 
-fun undoAnnotation() {
-    if (_annotations.value.size > 500) throw OutOfMemoryError("PDF has too many annotations to process at once")
-    val currentList = _annotations.value.toMutableList()
-    if (currentList.isNotEmpty()) {
-        currentList.removeAt(currentList.lastIndex)
-        _annotations.value = currentList
-        return
+    fun addTextOverlay(overlay: PdfTextOverlay) {
+        if (overlay.text.isBlank()) return
+        _textOverlays.value = _textOverlays.value + overlay
+        undoStack.add(EditHistoryEntry.TextItem(overlay))
+        redoStack.clear()
+        syncUndoRedoFlags()
     }
-    val notes = _textNotes.value.toMutableMap()
-    for ((pageIndex, list) in notes.toList().asReversed()) {
-        if (list.isNotEmpty()) {
-            notes[pageIndex] = list.dropLast(1)
-            if (notes[pageIndex].isNullOrEmpty()) notes.remove(pageIndex)
-            _textNotes.value = notes
-            return
+
+    fun updateTextOverlay(id: String, newText: String, newFontSizePt: Float, newColor: Color) {
+        if (newText.isBlank()) {
+            _textOverlays.value = _textOverlays.value.filterNot { it.id == id }
+        } else {
+            _textOverlays.value = _textOverlays.value.map {
+                if (it.id == id) it.copy(text = newText.trim(), fontSizePt = newFontSizePt, color = newColor) else it
+            }
         }
     }
-}
+
+    fun moveTextOverlay(id: String, x: Float, y: Float) {
+        _textOverlays.value = _textOverlays.value.map {
+            if (it.id == id) it.copy(x = x.coerceIn(0f, 1f), y = y.coerceIn(0f, 1f)) else it
+        }
+    }
+
+    fun addImageOverlay(overlay: PdfImageOverlay) {
+        _imageOverlays.value = _imageOverlays.value + overlay
+        undoStack.add(EditHistoryEntry.ImageItem(overlay))
+        redoStack.clear()
+        syncUndoRedoFlags()
+    }
+
+    fun removeImageOverlay(id: String) {
+        _imageOverlays.value = _imageOverlays.value.filterNot { it.id == id }
+    }
+
+    fun resizeImageOverlay(id: String, widthNorm: Float, heightNorm: Float) {
+        _imageOverlays.value = _imageOverlays.value.map {
+            if (it.id == id) it.copy(widthNorm = widthNorm.coerceIn(0.08f, 0.95f), heightNorm = heightNorm.coerceIn(0.05f, 0.95f)) else it
+        }
+    }
+
+    fun addRedaction(box: PdfRedactionBox) {
+        _redactions.value = _redactions.value + box
+        undoStack.add(EditHistoryEntry.RedactItem(box))
+        redoStack.clear()
+        syncUndoRedoFlags()
+    }
+
+    fun undoAnnotation() {
+        if (undoStack.isNotEmpty()) {
+            val entry = undoStack.removeAt(undoStack.lastIndex)
+            redoStack.add(entry)
+            when (entry) {
+                is EditHistoryEntry.Stroke -> {
+                    val list = _annotations.value.toMutableList()
+                    val idx = list.lastIndexOf(entry.stroke)
+                    if (idx >= 0) list.removeAt(idx)
+                    _annotations.value = list
+                }
+                is EditHistoryEntry.Note -> {
+                    val notes = _textNotes.value.toMutableMap()
+                    val list = notes[entry.pageIndex]?.toMutableList()
+                    if (list != null) {
+                        val idx = list.lastIndexOf(entry.note)
+                        if (idx >= 0) list.removeAt(idx)
+                        if (list.isEmpty()) notes.remove(entry.pageIndex) else notes[entry.pageIndex] = list
+                        _textNotes.value = notes
+                    }
+                }
+                is EditHistoryEntry.TextItem -> {
+                    _textOverlays.value = _textOverlays.value.filterNot { it.id == entry.item.id }
+                }
+                is EditHistoryEntry.ImageItem -> {
+                    _imageOverlays.value = _imageOverlays.value.filterNot { it.id == entry.item.id }
+                }
+                is EditHistoryEntry.RedactItem -> {
+                    _redactions.value = _redactions.value.filterNot { it.id == entry.item.id }
+                }
+            }
+            syncUndoRedoFlags()
+            return
+        }
+        val currentList = _annotations.value.toMutableList()
+        if (currentList.isNotEmpty()) {
+            currentList.removeAt(currentList.lastIndex)
+            _annotations.value = currentList
+            syncUndoRedoFlags()
+            return
+        }
+        val notes = _textNotes.value.toMutableMap()
+        for ((pageIndex, list) in notes.toList().asReversed()) {
+            if (list.isNotEmpty()) {
+                notes[pageIndex] = list.dropLast(1)
+                if (notes[pageIndex].isNullOrEmpty()) notes.remove(pageIndex)
+                _textNotes.value = notes
+                syncUndoRedoFlags()
+                return
+            }
+        }
+    }
+
+    fun redoAnnotation() {
+        if (redoStack.isEmpty()) return
+        val entry = redoStack.removeAt(redoStack.lastIndex)
+        undoStack.add(entry)
+        when (entry) {
+            is EditHistoryEntry.Stroke -> _annotations.value = _annotations.value + entry.stroke
+            is EditHistoryEntry.Note -> {
+                val updated = _textNotes.value.toMutableMap()
+                val list = updated[entry.pageIndex]?.toMutableList() ?: mutableListOf()
+                list.add(entry.note)
+                updated[entry.pageIndex] = list
+                _textNotes.value = updated
+            }
+            is EditHistoryEntry.TextItem -> _textOverlays.value = _textOverlays.value + entry.item
+            is EditHistoryEntry.ImageItem -> _imageOverlays.value = _imageOverlays.value + entry.item
+            is EditHistoryEntry.RedactItem -> _redactions.value = _redactions.value + entry.item
+        }
+        syncUndoRedoFlags()
+    }
 
 fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth: Float) {
     val currentList = _annotations.value.toMutableList()
@@ -493,7 +659,28 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
         }
     }
     _annotations.value = currentList
-    val notes = _textNotes.value[pageIndex] ?: return
+    _textOverlays.value = _textOverlays.value.filterNot { overlay ->
+        overlay.pageIndex == pageIndex && eraserPoints.any { ep ->
+            val dx = overlay.x - ep.x
+            val dy = overlay.y - ep.y
+            dx * dx + dy * dy < (threshold * 2f) * (threshold * 2f)
+        }
+    }
+    _imageOverlays.value = _imageOverlays.value.filterNot { overlay ->
+        overlay.pageIndex == pageIndex && eraserPoints.any { ep ->
+            ep.x in overlay.x..(overlay.x + overlay.widthNorm) &&
+                ep.y in overlay.y..(overlay.y + overlay.heightNorm)
+        }
+    }
+    _redactions.value = _redactions.value.filterNot { box ->
+        box.pageIndex == pageIndex && eraserPoints.any { ep ->
+            ep.x in box.left..box.right && ep.y in box.top..box.bottom
+        }
+    }
+    val notes = _textNotes.value[pageIndex] ?: run {
+        syncUndoRedoFlags()
+        return
+    }
     val remaining = notes.filter { note ->
         eraserPoints.none { ep ->
             val dx = note.x - ep.x
@@ -506,11 +693,18 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
         if (remaining.isEmpty()) updated.remove(pageIndex) else updated[pageIndex] = remaining
         _textNotes.value = updated
     }
+    syncUndoRedoFlags()
 }
 
     fun clearAnnotations() {
         _annotations.value = emptyList()
         _textNotes.value = emptyMap()
+        _textOverlays.value = emptyList()
+        _imageOverlays.value = emptyList()
+        _redactions.value = emptyList()
+        undoStack.clear()
+        redoStack.clear()
+        syncUndoRedoFlags()
     }
 
     fun addTextNote(pageIndex: Int, x: Float, y: Float, text: String) {
@@ -892,7 +1086,9 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
     suspend fun preparePrintUri(context: Context, fallbackUri: Uri): Uri {
         val currentAnnotations = _annotations.value
         val currentNotes = _textNotes.value
-        if (currentAnnotations.isEmpty() && currentNotes.isEmpty()) {
+        if (currentAnnotations.isEmpty() && currentNotes.isEmpty() &&
+            _textOverlays.value.isEmpty() && _imageOverlays.value.isEmpty() && _redactions.value.isEmpty()
+        ) {
             return fallbackUri
         }
         val tempPrintFile = File(context.cacheDir, "print_annotated.pdf")
@@ -918,6 +1114,9 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
     fun saveAnnotations(context: Context, outputUri: Uri) {
         val currentAnnotations = _annotations.value
         val currentNotes = _textNotes.value
+        val currentTextOverlays = _textOverlays.value
+        val currentImageOverlays = _imageOverlays.value
+        val currentRedactions = _redactions.value
 
         val exceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
             if (e is OutOfMemoryError) {
@@ -951,10 +1150,15 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
 
                         val pageAnnotations = currentAnnotations.filter { it.pageIndex == pageIndex }
                         val pageNotes = currentNotes[pageIndex] ?: emptyList()
+                        val pageTextItems = currentTextOverlays.filter { it.pageIndex == pageIndex }
+                        val pageImageItems = currentImageOverlays.filter { it.pageIndex == pageIndex }
+                        val pageRedactBoxes = currentRedactions.filter { it.pageIndex == pageIndex }
                         val sourcePage = sourceDoc.getPage(pageIndex)
                         val rotation = sourcePage.rotation
 
-                        if (pageAnnotations.isEmpty() && pageNotes.isEmpty()) {
+                        if (pageAnnotations.isEmpty() && pageNotes.isEmpty() &&
+                            pageTextItems.isEmpty() && pageImageItems.isEmpty() && pageRedactBoxes.isEmpty()
+                        ) {
                             // OPTIMIZATION: Fast copy for pages without annotations
                             val importedPage = destDoc.importPage(sourcePage)
                             // PDDocument.importPage returns the imported page, which belongs to destDoc but isn't added yet
@@ -1018,6 +1222,85 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
                                             cs.lineTo(px, py)
                                         }
                                         cs.stroke()
+                                    }
+                                }
+
+                                // Draw image overlays
+                                pageImageItems.forEach { imgItem ->
+                                    try {
+                                        val bmp = loadOverlayBitmap(context, imgItem.uri)
+                                        if (bmp != null) {
+                                            try {
+                                                val gs = PDExtendedGraphicsState().apply {
+                                                    nonStrokingAlphaConstant = 1f
+                                                    blendMode = com.tom_roush.pdfbox.pdmodel.graphics.blend.BlendMode.NORMAL
+                                                }
+                                                cs.setGraphicsStateParameters(gs)
+                                                val pdImage = LosslessFactory.createFromImage(destDoc, bmp)
+                                                val pw = importedPage.mediaBox.width
+                                                val w = imgItem.widthNorm * pw
+                                                val h = imgItem.heightNorm * pageHeight
+                                                val x = imgItem.x * pw
+                                                val y = pageHeight - (imgItem.y * pageHeight) - h
+                                                cs.drawImage(pdImage, x, y, w, h)
+                                            } finally {
+                                                if (!bmp.isRecycled) bmp.recycle()
+                                            }
+                                        }
+                                    } catch (e: Exception) {
+                                        Log.w("PdfViewerVM", "Failed to draw image overlay", e)
+                                    }
+                                }
+
+                                // Draw text overlays
+                                pageTextItems.forEach { txtItem ->
+                                    try {
+                                        val gs = PDExtendedGraphicsState().apply {
+                                            nonStrokingAlphaConstant = 1f
+                                            blendMode = com.tom_roush.pdfbox.pdmodel.graphics.blend.BlendMode.NORMAL
+                                        }
+                                        cs.setGraphicsStateParameters(gs)
+                                        cs.setNonStrokingColor(txtItem.color.red, txtItem.color.green, txtItem.color.blue)
+                                        val pw = importedPage.mediaBox.width
+                                        val baseX = txtItem.x * pw
+                                        val baseY = pageHeight - (txtItem.y * pageHeight) - txtItem.fontSizePt
+                                        val font = com.tom_roush.pdfbox.pdmodel.font.PDType1Font.HELVETICA
+                                        val lines = txtItem.text.split("\n")
+                                        lines.forEachIndexed { lineIdx, line ->
+                                            cs.beginText()
+                                            cs.setFont(font, txtItem.fontSizePt)
+                                            cs.newLineAtOffset(baseX, baseY - lineIdx * (txtItem.fontSizePt * 1.2f))
+                                            try {
+                                                cs.showText(line)
+                                            } catch (_: Exception) {
+                                                val asciiSafe = line.replace(Regex("[^\\x20-\\x7E]"), "?")
+                                                cs.showText(asciiSafe)
+                                            }
+                                            cs.endText()
+                                        }
+                                    } catch (e: Exception) {
+                                        Log.w("PdfViewerVM", "Failed to draw text overlay", e)
+                                    }
+                                }
+
+                                // Draw permanent black redaction boxes on top
+                                if (pageRedactBoxes.isNotEmpty()) {
+                                    val gs = PDExtendedGraphicsState().apply {
+                                        nonStrokingAlphaConstant = 1f
+                                        blendMode = com.tom_roush.pdfbox.pdmodel.graphics.blend.BlendMode.NORMAL
+                                    }
+                                    cs.setGraphicsStateParameters(gs)
+                                    cs.setNonStrokingColor(0f, 0f, 0f)
+                                    val pw = importedPage.mediaBox.width
+                                    pageRedactBoxes.forEach { box ->
+                                        val x = box.left * pw
+                                        val w = (box.right - box.left) * pw
+                                        val h = (box.bottom - box.top) * pageHeight
+                                        val y = pageHeight - (box.bottom * pageHeight)
+                                        if (w > 0f && h > 0f) {
+                                            cs.addRect(x, y, w, h)
+                                            cs.fill()
+                                        }
                                     }
                                 }
                             }
@@ -1114,7 +1397,67 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
                                                 val p = annotation.points[i]
                                                 path.lineTo(p.x * workingBitmap.width, p.y * workingBitmap.height)
                                             }
-                                            canvas.drawPath(path, paint)
+                                             canvas.drawPath(path, paint)
+                                         }
+                                     }
+
+                                    // Draw image overlays on raster page
+                                    pageImageItems.forEach { imgItem ->
+                                        try {
+                                            val bmp = loadOverlayBitmap(context, imgItem.uri)
+                                            if (bmp != null) {
+                                                try {
+                                                    val dest = RectF(
+                                                        imgItem.x * workingBitmap.width,
+                                                        imgItem.y * workingBitmap.height,
+                                                        (imgItem.x + imgItem.widthNorm) * workingBitmap.width,
+                                                        (imgItem.y + imgItem.heightNorm) * workingBitmap.height
+                                                    )
+                                                    canvas.drawBitmap(bmp, null, dest, null)
+                                                } finally {
+                                                    if (!bmp.isRecycled) bmp.recycle()
+                                                }
+                                            }
+                                        } catch (_: Exception) {}
+                                    }
+
+                                    // Draw text overlays on raster page
+                                    if (pageTextItems.isNotEmpty()) {
+                                        val textPaint = Paint().apply {
+                                            isAntiAlias = true
+                                            style = Paint.Style.FILL
+                                        }
+                                        pageTextItems.forEach { txtItem ->
+                                            textPaint.color = android.graphics.Color.argb(
+                                                255,
+                                                (txtItem.color.red * 255).toInt(),
+                                                (txtItem.color.green * 255).toInt(),
+                                                (txtItem.color.blue * 255).toInt()
+                                            )
+                                            textPaint.textSize = txtItem.fontSizePt * RENDER_SCALE
+                                            val startX = txtItem.x * workingBitmap.width
+                                            var curY = txtItem.y * workingBitmap.height + textPaint.textSize
+                                            txtItem.text.split("\n").forEach { line ->
+                                                canvas.drawText(line, startX, curY, textPaint)
+                                                curY += textPaint.textSize * 1.2f
+                                            }
+                                        }
+                                    }
+
+                                    // Draw permanent black redactions on raster page
+                                    if (pageRedactBoxes.isNotEmpty()) {
+                                        val redactPaint = Paint().apply {
+                                            color = android.graphics.Color.BLACK
+                                            style = Paint.Style.FILL
+                                        }
+                                        pageRedactBoxes.forEach { box ->
+                                            canvas.drawRect(
+                                                box.left * workingBitmap.width,
+                                                box.top * workingBitmap.height,
+                                                box.right * workingBitmap.width,
+                                                box.bottom * workingBitmap.height,
+                                                redactPaint
+                                            )
                                         }
                                     }
 
@@ -1166,6 +1509,24 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
         }
     }
 
+    private fun loadOverlayBitmap(context: Context, uri: Uri): Bitmap? {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val raw = android.graphics.BitmapFactory.decodeStream(stream) ?: return null
+                if (raw.hasAlpha()) {
+                    val flat = Bitmap.createBitmap(raw.width, raw.height, Bitmap.Config.ARGB_8888)
+                    val c = Canvas(flat)
+                    c.drawColor(android.graphics.Color.WHITE)
+                    c.drawBitmap(raw, 0f, 0f, null)
+                    raw.recycle()
+                    flat
+                } else raw
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun addTextNotesToPage(page: PDPage, notes: List<TextNote>) {
         try {
             val w = page.mediaBox?.width ?: 612f
@@ -1206,6 +1567,12 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
                 bitmapCache.evictAll()
                 _annotations.value = emptyList()
                 _textNotes.value = emptyMap()
+                _textOverlays.value = emptyList()
+                _imageOverlays.value = emptyList()
+                _redactions.value = emptyList()
+                undoStack.clear()
+                redoStack.clear()
+                syncUndoRedoFlags()
                 extractedTextCache.clear()
                 pageLinksCache.clear()
 

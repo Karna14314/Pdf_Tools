@@ -17,6 +17,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -166,6 +167,41 @@ class SignPdfViewModel : ViewModel() {
     fun setName(name: String) {
         _state.value = _state.value.copy(signerName = name)
     }
+
+    fun toggleApplyToAllPages() {
+        _state.value = _state.value.copy(applyToAllPages = !_state.value.applyToAllPages)
+    }
+
+    fun setCustomPagesText(text: String) {
+        _state.value = _state.value.copy(customPagesText = text)
+    }
+
+    fun setDateFormat(format: String) {
+        _state.value = _state.value.copy(dateFormat = format)
+    }
+
+    private fun resolveTargetPages(currentState: SignPdfUiState, totalPages: Int): List<Int>? {
+        if (currentState.applyToAllPages && totalPages > 0) {
+            return (0 until totalPages).toList()
+        }
+        val raw = currentState.customPagesText.trim()
+        if (raw.isEmpty()) return null
+        val result = mutableListOf<Int>()
+        raw.split(",").forEach { token ->
+            val part = token.trim()
+            if (part.contains("-")) {
+                val bounds = part.split("-")
+                val start = bounds.getOrNull(0)?.trim()?.toIntOrNull()
+                val end = bounds.getOrNull(1)?.trim()?.toIntOrNull()
+                if (start != null && end != null && start <= end) {
+                    for (p in start..end) result.add(p - 1)
+                }
+            } else {
+                part.toIntOrNull()?.let { result.add(it - 1) }
+            }
+        }
+        return result.filter { it >= 0 }.distinct().takeIf { it.isNotEmpty() }
+    }
     
     fun signPdf(
         context: android.content.Context,
@@ -194,9 +230,18 @@ class SignPdfViewModel : ViewModel() {
 
             val extras = SignatureExtras(
                 addDate = currentState.addDate,
+                dateFormat = currentState.dateFormat,
                 addName = currentState.addName,
                 name = currentState.signerName
             )
+            val totalPages = try {
+                context.contentResolver.openFileDescriptor(sourceUri, "r")?.use { pfd ->
+                    PdfRenderer(pfd).use { it.pageCount }
+                } ?: 0
+            } catch (_: Exception) {
+                0
+            }
+            val targetPages = resolveTargetPages(currentState, totalPages)
 
             val result = if (savedSignature != null) {
                 signer.addSignatureFromSaved(
@@ -205,6 +250,7 @@ class SignPdfViewModel : ViewModel() {
                     savedSignature = savedSignature,
                     placement = placement,
                     extras = extras,
+                    targetPages = targetPages,
                     progressCallback = { progress ->
                         _state.value = _state.value.copy(progress = progress)
                     }
@@ -222,6 +268,7 @@ class SignPdfViewModel : ViewModel() {
                     signatureData = signatureData,
                     placement = placement,
                     extras = extras,
+                    targetPages = targetPages,
                     progressCallback = { progress ->
                         _state.value = _state.value.copy(progress = progress)
                     }
@@ -255,6 +302,9 @@ data class SignPdfUiState(
     val signatureWidth: Float = 200f,
     val signatureHeight: Float = 100f,
     val addDate: Boolean = true,
+    val dateFormat: String = "yyyy-MM-dd",
+    val applyToAllPages: Boolean = false,
+    val customPagesText: String = "",
     val addName: Boolean = false,
     val signerName: String = "",
     val isProcessing: Boolean = false,
@@ -958,6 +1008,45 @@ fun SignPdfScreen(
                         Switch(
                             checked = state.addDate,
                             onCheckedChange = { viewModel.toggleAddDate() }
+                        )
+                    }
+
+                    AnimatedVisibility(visible = state.addDate) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf("yyyy-MM-dd", "dd/MM/yyyy", "MM/dd/yyyy", "dd MMM yyyy").forEach { fmt ->
+                                FilterChip(
+                                    selected = state.dateFormat == fmt,
+                                    onClick = { viewModel.setDateFormat(fmt) },
+                                    label = { Text(fmt) }
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Apply to all pages", modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = state.applyToAllPages,
+                            onCheckedChange = { viewModel.toggleApplyToAllPages() }
+                        )
+                    }
+
+                    AnimatedVisibility(visible = !state.applyToAllPages) {
+                        OutlinedTextField(
+                            value = state.customPagesText,
+                            onValueChange = { viewModel.setCustomPagesText(it) },
+                            label = { Text("Pages (optional, e.g. 1, 3-5)") },
+                            placeholder = { Text("Default: page ${state.pageIndex + 1}") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
                         )
                     }
                     

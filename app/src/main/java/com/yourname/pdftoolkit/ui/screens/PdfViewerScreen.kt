@@ -38,11 +38,16 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -119,6 +124,39 @@ fun PdfViewerScreen(
     val selectedColor by viewModel.selectedColor.collectAsState()
     val annotations by viewModel.annotations.collectAsState()
     val textNotes by viewModel.textNotes.collectAsState()
+    val canUndo by viewModel.canUndo.collectAsState()
+    val canRedo by viewModel.canRedo.collectAsState()
+
+    // Text overlay dialog state (P1)
+    var showTextOverlayDialog by remember { mutableStateOf(false) }
+    var editingTextOverlayId by remember { mutableStateOf<String?>(null) }
+    var pendingTextPage by remember { mutableIntStateOf(-1) }
+    var pendingTextX by remember { mutableFloatStateOf(0.1f) }
+    var pendingTextY by remember { mutableFloatStateOf(0.1f) }
+    var textOverlayInput by remember { mutableStateOf("") }
+    var textOverlayFontSize by remember { mutableFloatStateOf(16f) }
+
+    // Image overlay picker & edit state (P1)
+    var pendingImagePage by remember { mutableIntStateOf(-1) }
+    var pendingImageX by remember { mutableFloatStateOf(0.2f) }
+    var pendingImageY by remember { mutableFloatStateOf(0.2f) }
+    var editingImageOverlay by remember { mutableStateOf<PdfImageOverlay?>(null) }
+    val imageOverlayPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null && pendingImagePage >= 0) {
+            viewModel.addImageOverlay(
+                PdfImageOverlay(
+                    pageIndex = pendingImagePage,
+                    x = pendingImageX.coerceIn(0f, 0.7f),
+                    y = pendingImageY.coerceIn(0f, 0.8f),
+                    widthNorm = 0.35f,
+                    heightNorm = 0.22f,
+                    uri = uri
+                )
+            )
+        }
+    }
 
     // Stroke width configurations
     val highlighterWidth by viewModel.highlighterWidth.collectAsState()
@@ -649,7 +687,9 @@ fun PdfViewerScreen(
                         onToolSelected = { viewModel.setAnnotationTool(it) },
                         onColorPickerClick = { showColorPicker = true },
                         onUndoClick = { viewModel.undoAnnotation() },
-                        canUndo = annotations.isNotEmpty() || textNotes.isNotEmpty(),
+                        canUndo = canUndo,
+                        onRedoClick = { viewModel.redoAnnotation() },
+                        canRedo = canRedo,
                         onBrushSizeClick = { showThicknessSlider = !showThicknessSlider }
                     )
                 }
@@ -767,6 +807,33 @@ fun PdfViewerScreen(
                             editNoteText = text
                             showEditNoteDialog = true
                         },
+                        onAddTextTap = { pageIndex, x, y ->
+                            editingTextOverlayId = null
+                            pendingTextPage = pageIndex
+                            pendingTextX = x
+                            pendingTextY = y
+                            textOverlayInput = ""
+                            textOverlayFontSize = 16f
+                            showTextOverlayDialog = true
+                        },
+                        onEditTextOverlay = { overlay ->
+                            editingTextOverlayId = overlay.id
+                            pendingTextPage = overlay.pageIndex
+                            pendingTextX = overlay.x
+                            pendingTextY = overlay.y
+                            textOverlayInput = overlay.text
+                            textOverlayFontSize = overlay.fontSizePt
+                            showTextOverlayDialog = true
+                        },
+                        onAddImageTap = { pageIndex, x, y ->
+                            pendingImagePage = pageIndex
+                            pendingImageX = x
+                            pendingImageY = y
+                            imageOverlayPicker.safeLaunch(arrayOf("image/*"), context)
+                        },
+                        onEditImageOverlay = { overlay ->
+                            editingImageOverlay = overlay
+                        },
                         selectPageIndex = selectPageIndex,
                         selectStartCharIndex = selectStartCharIndex,
                         selectEndCharIndex = selectEndCharIndex,
@@ -883,15 +950,136 @@ fun PdfViewerScreen(
         )
     }
     
-    // Color picker dialog
+    // Color picker dialog (with inline thickness slider)
     if (showColorPicker) {
         ColorPickerDialog(
             selectedColor = selectedColor,
+            selectedTool = selectedAnnotationTool,
+            highlighterWidth = highlighterWidth,
+            markerWidth = markerWidth,
+            eraserWidth = eraserWidth,
+            onHighlighterWidthChange = { viewModel.setHighlighterWidth(it) },
+            onMarkerWidthChange = { viewModel.setMarkerWidth(it) },
+            onEraserWidthChange = { viewModel.setEraserWidth(it) },
             onColorSelected = {
                 viewModel.setColor(it)
                 showColorPicker = false
             },
             onDismiss = { showColorPicker = false }
+        )
+    }
+
+    // Add / Edit Text overlay dialog (P1)
+    if (showTextOverlayDialog) {
+        AlertDialog(
+            onDismissRequest = { showTextOverlayDialog = false },
+            title = { Text(if (editingTextOverlayId == null) "Add Text to PDF" else "Edit Text") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = textOverlayInput,
+                        onValueChange = { textOverlayInput = it },
+                        label = { Text("Text") },
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 4
+                    )
+                    Text(
+                        text = "Font size: ${textOverlayFontSize.toInt()} pt",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Slider(
+                        value = textOverlayFontSize,
+                        onValueChange = { textOverlayFontSize = it },
+                        valueRange = 10f..36f
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val existingId = editingTextOverlayId
+                        if (existingId != null) {
+                            viewModel.updateTextOverlay(existingId, textOverlayInput, textOverlayFontSize, selectedColor)
+                        } else if (pendingTextPage >= 0 && textOverlayInput.isNotBlank()) {
+                            viewModel.addTextOverlay(
+                                PdfTextOverlay(
+                                    pageIndex = pendingTextPage,
+                                    x = pendingTextX,
+                                    y = pendingTextY,
+                                    text = textOverlayInput.trim(),
+                                    fontSizePt = textOverlayFontSize,
+                                    color = selectedColor
+                                )
+                            )
+                        }
+                        showTextOverlayDialog = false
+                    }
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                Row {
+                    if (editingTextOverlayId != null) {
+                        TextButton(
+                            onClick = {
+                                viewModel.updateTextOverlay(editingTextOverlayId!!, "", textOverlayFontSize, selectedColor)
+                                showTextOverlayDialog = false
+                            }
+                        ) {
+                            Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    TextButton(onClick = { showTextOverlayDialog = false }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                }
+            }
+        )
+    }
+
+    // Resize / Delete Image overlay dialog (P1)
+    editingImageOverlay?.let { img ->
+        var widthScale by remember(img.id) { mutableFloatStateOf(img.widthNorm) }
+        val aspect = if (img.widthNorm > 0f) img.heightNorm / img.widthNorm else 0.65f
+        AlertDialog(
+            onDismissRequest = { editingImageOverlay = null },
+            title = { Text("Adjust Image") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Width: ${(widthScale * 100).toInt()}% of page")
+                    Slider(
+                        value = widthScale,
+                        onValueChange = { widthScale = it },
+                        valueRange = 0.1f..0.85f
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.resizeImageOverlay(img.id, widthScale, (widthScale * aspect).coerceIn(0.05f, 0.85f))
+                        editingImageOverlay = null
+                    }
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            viewModel.removeImageOverlay(img.id)
+                            editingImageOverlay = null
+                        }
+                    ) {
+                        Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
+                    }
+                    TextButton(onClick = { editingImageOverlay = null }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                }
+            }
         )
     }
 
@@ -1016,6 +1204,8 @@ private fun AnnotationToolbar(
     onColorPickerClick: () -> Unit,
     onUndoClick: () -> Unit,
     canUndo: Boolean,
+    onRedoClick: () -> Unit,
+    canRedo: Boolean,
     onBrushSizeClick: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
@@ -1027,8 +1217,9 @@ private fun AnnotationToolbar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 8.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             ToolButton(
@@ -1059,6 +1250,33 @@ private fun AnnotationToolbar(
                 }
             )
             ToolButton(
+                icon = Icons.Default.TextFields,
+                label = "Text",
+                isSelected = selectedTool == AnnotationTool.TEXT,
+                onClick = {
+                    onToolSelected(AnnotationTool.TEXT)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+            )
+            ToolButton(
+                icon = Icons.Default.Image,
+                label = "Image",
+                isSelected = selectedTool == AnnotationTool.IMAGE,
+                onClick = {
+                    onToolSelected(AnnotationTool.IMAGE)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+            )
+            ToolButton(
+                icon = Icons.Default.VisibilityOff,
+                label = "Redact",
+                isSelected = selectedTool == AnnotationTool.REDACT,
+                onClick = {
+                    onToolSelected(AnnotationTool.REDACT)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+            )
+            ToolButton(
                 icon = Icons.Default.PushPin,
                 label = stringResource(R.string.pdf_note),
                 isSelected = selectedTool == AnnotationTool.NOTE,
@@ -1082,6 +1300,7 @@ private fun AnnotationToolbar(
                         .size(32.dp)
                         .clip(CircleShape)
                         .background(selectedColor)
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), CircleShape)
                         .padding(2.dp)
                 )
             }
@@ -1103,6 +1322,16 @@ private fun AnnotationToolbar(
                     Icons.Default.Undo,
                     contentDescription = stringResource(R.string.pdf_undo),
                     tint = if (canUndo) LocalContentColor.current else LocalContentColor.current.copy(alpha = 0.38f)
+                )
+            }
+            IconButton(
+                onClick = onRedoClick,
+                enabled = canRedo
+            ) {
+                Icon(
+                    Icons.Default.Redo,
+                    contentDescription = "Redo",
+                    tint = if (canRedo) LocalContentColor.current else LocalContentColor.current.copy(alpha = 0.38f)
                 )
             }
         }
@@ -1152,17 +1381,26 @@ private fun ToolButton(
 @Composable
 private fun ColorPickerDialog(
     selectedColor: Color,
+    selectedTool: AnnotationTool,
+    highlighterWidth: Float,
+    markerWidth: Float,
+    eraserWidth: Float,
+    onHighlighterWidthChange: (Float) -> Unit,
+    onMarkerWidthChange: (Float) -> Unit,
+    onEraserWidthChange: (Float) -> Unit,
     onColorSelected: (Color) -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = listOf(
-        Color.Yellow to stringResource(R.string.color_yellow),
-        Color.Green to stringResource(R.string.color_green),
-        Color.Cyan to stringResource(R.string.color_cyan),
-        Color.Magenta to stringResource(R.string.color_pink),
-        Color.Red to stringResource(R.string.color_red),
-        Color.Blue to stringResource(R.string.color_blue),
-        Color(0xFF614700) to stringResource(R.string.color_brown),
+        Color(0xFFFFEE00) to stringResource(R.string.color_yellow),
+        Color(0xFF00E676) to stringResource(R.string.color_green),
+        Color(0xFF00E5FF) to stringResource(R.string.color_cyan),
+        Color(0xFFFF4081) to stringResource(R.string.color_pink),
+        Color(0xFFFF9100) to "Orange",
+        Color(0xFFFF1744) to stringResource(R.string.color_red),
+        Color(0xFF2979FF) to stringResource(R.string.color_blue),
+        Color(0xFFAA00FF) to "Purple",
+        Color.White to "White",
         Color.Black to stringResource(R.string.color_black)
     )
     
@@ -1177,7 +1415,7 @@ private fun ColorPickerDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    colors.take(4).forEach { (color, name) ->
+                    colors.take(5).forEach { (color, name) ->
                         ColorOption(
                             color = color,
                             name = name,
@@ -1190,7 +1428,7 @@ private fun ColorPickerDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    colors.drop(4).forEach { (color, name) ->
+                    colors.drop(5).forEach { (color, name) ->
                         ColorOption(
                             color = color,
                             name = name,
@@ -1198,6 +1436,38 @@ private fun ColorPickerDialog(
                             onClick = { onColorSelected(color) }
                         )
                     }
+                }
+
+                if (selectedTool == AnnotationTool.HIGHLIGHTER || selectedTool == AnnotationTool.MARKER || selectedTool == AnnotationTool.ERASER) {
+                    Divider()
+                    val currentWidth = when (selectedTool) {
+                        AnnotationTool.HIGHLIGHTER -> highlighterWidth
+                        AnnotationTool.MARKER -> markerWidth
+                        AnnotationTool.ERASER -> eraserWidth
+                        else -> markerWidth
+                    }
+                    val range = when (selectedTool) {
+                        AnnotationTool.HIGHLIGHTER -> 10f..48f
+                        AnnotationTool.MARKER -> 2f..28f
+                        AnnotationTool.ERASER -> 8f..45f
+                        else -> 2f..28f
+                    }
+                    Text(
+                        text = "Stroke thickness: ${currentWidth.toInt()} px",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Slider(
+                        value = currentWidth,
+                        onValueChange = {
+                            when (selectedTool) {
+                                AnnotationTool.HIGHLIGHTER -> onHighlighterWidthChange(it)
+                                AnnotationTool.MARKER -> onMarkerWidthChange(it)
+                                AnnotationTool.ERASER -> onEraserWidthChange(it)
+                                else -> {}
+                            }
+                        },
+                        valueRange = range
+                    )
                 }
             }
         },
@@ -1355,6 +1625,10 @@ private fun PdfPagesContent(
     textNotes: Map<Int, List<TextNote>>,
     onAddNoteTap: (Int, Float, Float) -> Unit,
     onEditNoteTap: (Int, Int, String) -> Unit,
+    onAddTextTap: (Int, Float, Float) -> Unit,
+    onEditTextOverlay: (PdfTextOverlay) -> Unit,
+    onAddImageTap: (Int, Float, Float) -> Unit,
+    onEditImageOverlay: (PdfImageOverlay) -> Unit,
     selectPageIndex: Int,
     selectStartCharIndex: Int,
     selectEndCharIndex: Int,
@@ -1509,6 +1783,10 @@ private fun PdfPagesContent(
                         pageNotes = textNotes[index] ?: emptyList(),
                         onAddNoteTap = { x, y -> onAddNoteTap(index, x, y) },
                         onEditNoteTap = { noteIndex, text -> onEditNoteTap(index, noteIndex, text) },
+                        onAddTextTap = { x, y -> onAddTextTap(index, x, y) },
+                        onEditTextOverlay = onEditTextOverlay,
+                        onAddImageTap = { x, y -> onAddImageTap(index, x, y) },
+                        onEditImageOverlay = onEditImageOverlay,
                         selectPageIndex = selectPageIndex,
                         selectStartCharIndex = selectStartCharIndex,
                         selectEndCharIndex = selectEndCharIndex,
@@ -1551,6 +1829,10 @@ private fun PdfPageWithAnnotations(
     pageNotes: List<TextNote>,
     onAddNoteTap: (Float, Float) -> Unit,
     onEditNoteTap: (Int, String) -> Unit,
+    onAddTextTap: (Float, Float) -> Unit,
+    onEditTextOverlay: (PdfTextOverlay) -> Unit,
+    onAddImageTap: (Float, Float) -> Unit,
+    onEditImageOverlay: (PdfImageOverlay) -> Unit,
     selectPageIndex: Int,
     selectStartCharIndex: Int,
     selectEndCharIndex: Int,
@@ -1993,8 +2275,17 @@ private fun PdfPageWithAnnotations(
                 }
             }
             
+            val allTextOverlays by viewModel.textOverlays.collectAsState()
+            val allImageOverlays by viewModel.imageOverlays.collectAsState()
+            val allRedactions by viewModel.redactions.collectAsState()
+            val pageTextOverlays = remember(allTextOverlays, pageIndex) { allTextOverlays.filter { it.pageIndex == pageIndex } }
+            val pageImageOverlays = remember(allImageOverlays, pageIndex) { allImageOverlays.filter { it.pageIndex == pageIndex } }
+            val pageRedactions = remember(allRedactions, pageIndex) { allRedactions.filter { it.pageIndex == pageIndex } }
+
             // Annotation overlay (kept same but normalized/denormalized)
-            if ((isEditMode || annotations.isNotEmpty() || pageNotes.isNotEmpty()) && bitmap != null) {
+            if ((isEditMode || annotations.isNotEmpty() || pageNotes.isNotEmpty() ||
+                    pageTextOverlays.isNotEmpty() || pageImageOverlays.isNotEmpty() || pageRedactions.isNotEmpty()) && bitmap != null
+            ) {
                 Canvas(
                     modifier = Modifier
                         .matchParentSize()
@@ -2002,7 +2293,7 @@ private fun PdfPageWithAnnotations(
                             if (isEditMode && selectedTool != AnnotationTool.NONE) {
                                 Modifier.pointerInput(isEditMode, selectedTool, selectedColor, highlighterWidth, markerWidth, eraserWidth) {
                                     if (!isEditMode || selectedTool == AnnotationTool.NONE) return@pointerInput
-                                    if (selectedTool == AnnotationTool.NOTE) return@pointerInput
+                                    if (selectedTool == AnnotationTool.NOTE || selectedTool == AnnotationTool.TEXT || selectedTool == AnnotationTool.IMAGE) return@pointerInput
 
                                     awaitEachGesture {
                                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -2045,6 +2336,29 @@ private fun PdfPageWithAnnotations(
                                                 }
                                                 val normalizedWidth = eraserWidth / size.width
                                                 viewModel.eraseAnnotations(pageIndex, normalizedPoints, normalizedWidth)
+                                                onCurrentStrokeChange(emptyList())
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                return@awaitEachGesture
+                                            }
+
+                                            if (selectedTool == AnnotationTool.REDACT && size.width > 0 && size.height > 0) {
+                                                val p1 = localStroke.first()
+                                                val p2 = localStroke.last()
+                                                val left = (minOf(p1.x, p2.x) / size.width).coerceIn(0f, 1f)
+                                                val top = (minOf(p1.y, p2.y) / size.height).coerceIn(0f, 1f)
+                                                val right = (maxOf(p1.x, p2.x) / size.width).coerceIn(0f, 1f)
+                                                val bottom = (maxOf(p1.y, p2.y) / size.height).coerceIn(0f, 1f)
+                                                if (right - left > 0.005f && bottom - top > 0.005f) {
+                                                    viewModel.addRedaction(
+                                                        PdfRedactionBox(
+                                                            pageIndex = pageIndex,
+                                                            left = left,
+                                                            top = top,
+                                                            right = right,
+                                                            bottom = bottom
+                                                        )
+                                                    )
+                                                }
                                                 onCurrentStrokeChange(emptyList())
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 return@awaitEachGesture
@@ -2124,7 +2438,32 @@ private fun PdfPageWithAnnotations(
                             )
                         }
                     }
-                    if (currentStroke.isNotEmpty() && selectedTool != AnnotationTool.ERASER && selectedTool != AnnotationTool.NOTE) {
+                    // Permanent black redaction boxes
+                    pageRedactions.forEach { box ->
+                        drawRect(
+                            color = Color.Black,
+                            topLeft = Offset(box.left * size.width, box.top * size.height),
+                            size = Size(
+                                (box.right - box.left) * size.width,
+                                (box.bottom - box.top) * size.height
+                            )
+                        )
+                    }
+                    if (currentStroke.isNotEmpty() && selectedTool == AnnotationTool.REDACT) {
+                        val p1 = currentStroke.first()
+                        val p2 = currentStroke.last()
+                        val left = minOf(p1.x, p2.x)
+                        val top = minOf(p1.y, p2.y)
+                        val w = kotlin.math.abs(p2.x - p1.x)
+                        val h = kotlin.math.abs(p2.y - p1.y)
+                        drawRect(
+                            color = Color.Black.copy(alpha = 0.75f),
+                            topLeft = Offset(left, top),
+                            size = Size(w, h)
+                        )
+                    } else if (currentStroke.isNotEmpty() && selectedTool != AnnotationTool.ERASER &&
+                        selectedTool != AnnotationTool.NOTE && selectedTool != AnnotationTool.TEXT && selectedTool != AnnotationTool.IMAGE
+                    ) {
                         val path = androidx.compose.ui.graphics.Path().apply {
                             moveTo(currentStroke.first().x, currentStroke.first().y)
                             for (i in 1 until currentStroke.size) {
@@ -2154,24 +2493,76 @@ private fun PdfPageWithAnnotations(
                     }
                 }
             }
-            if (isEditMode && selectedTool == AnnotationTool.NOTE && bitmap != null) {
+            if (isEditMode && (selectedTool == AnnotationTool.NOTE || selectedTool == AnnotationTool.TEXT || selectedTool == AnnotationTool.IMAGE) && bitmap != null) {
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .pointerInput(pageIndex) {
+                        .pointerInput(pageIndex, selectedTool) {
                             detectTapGestures(
                                 onTap = { offset ->
                                     if (size.width > 0 && size.height > 0) {
-                                        onAddNoteTap(
-                                            (offset.x / size.width).coerceIn(0f, 1f),
-                                            (offset.y / size.height).coerceIn(0f, 1f)
-                                        )
+                                        val nx = (offset.x / size.width).coerceIn(0f, 1f)
+                                        val ny = (offset.y / size.height).coerceIn(0f, 1f)
+                                        when (selectedTool) {
+                                            AnnotationTool.NOTE -> onAddNoteTap(nx, ny)
+                                            AnnotationTool.TEXT -> onAddTextTap(nx, ny)
+                                            AnnotationTool.IMAGE -> onAddImageTap(nx, ny)
+                                            else -> {}
+                                        }
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     }
                                 }
                             )
                         }
                 )
+            }
+            if (pageImageOverlays.isNotEmpty() && size.width > 0 && size.height > 0) {
+                val density = LocalDensity.current
+                pageImageOverlays.forEach { img ->
+                    val wDp = with(density) { (img.widthNorm * size.width).toDp() }
+                    val hDp = with(density) { (img.heightNorm * size.height).toDp() }
+                    AsyncImage(
+                        model = img.uri,
+                        contentDescription = "Inserted Image",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    (img.x * size.width).roundToInt(),
+                                    (img.y * size.height).roundToInt()
+                                )
+                            }
+                            .size(wDp, hDp)
+                            .border(
+                                width = if (isEditMode) 1.dp else 0.dp,
+                                color = if (isEditMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else Color.Transparent
+                            )
+                            .clickable(enabled = isEditMode) { onEditImageOverlay(img) }
+                    )
+                }
+            }
+            if (pageTextOverlays.isNotEmpty() && size.width > 0 && size.height > 0) {
+                pageTextOverlays.forEach { txt ->
+                    Text(
+                        text = txt.text,
+                        color = txt.color,
+                        fontSize = txt.fontSizePt.sp,
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    (txt.x * size.width).roundToInt(),
+                                    (txt.y * size.height).roundToInt()
+                                )
+                            }
+                            .border(
+                                width = if (isEditMode) 1.dp else 0.dp,
+                                color = if (isEditMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else Color.Transparent,
+                                shape = RoundedCornerShape(4.dp)
+                            )
+                            .padding(horizontal = 2.dp)
+                            .clickable(enabled = isEditMode) { onEditTextOverlay(txt) }
+                    )
+                }
             }
             if (pageNotes.isNotEmpty() && size.width > 0 && size.height > 0) {
                 pageNotes.forEachIndexed { noteIndex, note ->
