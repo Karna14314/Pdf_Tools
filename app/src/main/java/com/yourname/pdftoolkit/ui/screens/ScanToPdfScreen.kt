@@ -1,4 +1,8 @@
 package com.yourname.pdftoolkit.ui.screens
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import kotlin.math.roundToInt
 import com.yourname.pdftoolkit.util.safeLaunch
 
 import com.yourname.pdftoolkit.R
@@ -206,7 +210,30 @@ class ScanToPdfViewModel : ViewModel() {
                 bwThreshold = if (_state.value.bwAutoThreshold) null else _state.value.bwThreshold
             )
             
-            val result = scanner.imagesToPdf(
+            val useAutoOcr = _state.value.autoOcr
+            val result = if (useAutoOcr) {
+                val tempScanFile = File(context.cacheDir, "scan_pre_ocr_${System.currentTimeMillis()}.pdf")
+                val tempScanUri = Uri.fromFile(tempScanFile)
+                val scanResult = scanner.imagesToPdf(
+                    imageUris = _state.value.selectedImages,
+                    outputUri = tempScanUri,
+                    config = config,
+                    progressCallback = { p -> _state.value = _state.value.copy(progress = (p * 0.6f).toInt()) }
+                )
+                if (scanResult.success) {
+                    val ocrRes = com.yourname.pdftoolkit.domain.operations.PdfOcrProcessor(context).makeSearchable(
+                        inputUri = tempScanUri,
+                        outputUri = outputUri,
+                        progressCallback = { p -> _state.value = _state.value.copy(progress = 60 + (p * 0.4f).toInt()) }
+                    )
+                    tempScanFile.delete()
+                    if (ocrRes.success) scanResult else scanner.imagesToPdf(_state.value.selectedImages, outputUri, config)
+                } else {
+                    tempScanFile.delete()
+                    scanResult
+                }
+            } else {
+                scanner.imagesToPdf(
                 imageUris = _state.value.selectedImages,
                 outputUri = outputUri,
                 config = config,
@@ -214,6 +241,7 @@ class ScanToPdfViewModel : ViewModel() {
                     _state.value = _state.value.copy(progress = progress)
                 }
             )
+            }
             
             if (result.success) {
                 com.yourname.pdftoolkit.data.SafUriManager.addRecentFile(context, outputUri)
@@ -247,6 +275,10 @@ class ScanToPdfViewModel : ViewModel() {
         }
     }
     
+    fun toggleAutoOcr() {
+        _state.value = _state.value.copy(autoOcr = !_state.value.autoOcr)
+    }
+
     fun reset() {
         _state.value = ScanToPdfUiState()
     }
@@ -291,6 +323,7 @@ data class ScanToPdfUiState(
     val contrastStrength: Float = 1.2f,
     val bwAutoThreshold: Boolean = true,
     val bwThreshold: Int = 128,
+    val autoOcr: Boolean = false,
     val settingsRestored: Boolean = false,
     val isProcessing: Boolean = false,
     val progress: Int = 0,
@@ -476,6 +509,7 @@ fun ScanToPdfScreen(
     
     // Crop state
     var cropImageIndex by remember { mutableStateOf(-1) }
+    var perspectiveImageIndex by remember { mutableStateOf(-1) }
     
     // Crop launcher
     val cropLauncher = rememberLauncherForActivityResult(
@@ -683,6 +717,25 @@ fun ScanToPdfScreen(
                                             Text("${index + 1}")
                                         }
                                         
+                                        // Perspective 4-corner crop button
+                                        IconButton(
+                                            onClick = { perspectiveImageIndex = index },
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .size(24.dp)
+                                                .background(
+                                                    MaterialTheme.colorScheme.secondary,
+                                                    CircleShape
+                                                )
+                                        ) {
+                                            Icon(
+                                                Icons.Default.CropFree,
+                                                contentDescription = "Perspective Crop",
+                                                tint = MaterialTheme.colorScheme.onSecondary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+
                                         // Crop button
                                         IconButton(
                                             onClick = {
@@ -789,6 +842,25 @@ fun ScanToPdfScreen(
                             }
                         }
                         
+                        // Auto-OCR Searchable PDF
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto-OCR (Searchable PDF)")
+                                Text(
+                                    "Recognize text layer after scanning",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = state.autoOcr,
+                                onCheckedChange = { viewModel.toggleAutoOcr() }
+                            )
+                        }
+
                         // Enhance Contrast
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1001,9 +1073,215 @@ fun ScanToPdfScreen(
                         Text(stringResource(R.string.scan_more_documents))
                     }
                 }
+                if (perspectiveImageIndex in state.selectedImages.indices) {
+                    PerspectiveCropDialog(
+                        imageUri = state.selectedImages[perspectiveImageIndex],
+                        onDismiss = { perspectiveImageIndex = -1 },
+                        onApply = { warpedUri ->
+                            viewModel.replaceImage(perspectiveImageIndex, warpedUri)
+                            perspectiveImageIndex = -1
+                        }
+                    )
+                }
+                    }
+                }
             }
         }
+
+@Composable
+private fun PerspectiveCropDialog(
+    imageUri: Uri,
+    onDismiss: () -> Unit,
+    onApply: (Uri) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val sourceBitmap = remember(imageUri) {
+        runCatching {
+            context.contentResolver.openInputStream(imageUri)?.use { input ->
+                android.graphics.BitmapFactory.decodeStream(input)
+            }
+        }.getOrNull()
     }
+    var corners by remember(imageUri) {
+        mutableStateOf(
+            listOf(
+                androidx.compose.ui.geometry.Offset(0.08f, 0.08f),
+                androidx.compose.ui.geometry.Offset(0.92f, 0.08f),
+                androidx.compose.ui.geometry.Offset(0.92f, 0.92f),
+                androidx.compose.ui.geometry.Offset(0.08f, 0.92f)
+            )
+        )
+    }
+    var activeCorner by remember { mutableIntStateOf(-1) }
+    var boxSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    var isApplying by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = { if (!isApplying) onDismiss() },
+        title = { Text("Perspective Crop (4 Corners)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Drag the 4 corner handles to align with document edges.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val bmp = sourceBitmap
+                if (bmp != null && !bmp.isRecycled) {
+                    val aspect = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()).coerceIn(0.4f, 2.2f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(aspect)
+                            .background(androidx.compose.ui.graphics.Color.Black)
+                            .onSizeChanged { boxSize = it }
+                            .pointerInput(Unit) {
+                                detectDragGestures(
+                                    onDragStart = { start ->
+                                        if (boxSize.width > 0 && boxSize.height > 0) {
+                                            val nx = start.x / boxSize.width.toFloat()
+                                            val ny = start.y / boxSize.height.toFloat()
+                                            activeCorner = corners.indices.minByOrNull { idx ->
+                                                val dx = corners[idx].x - nx
+                                                val dy = corners[idx].y - ny
+                                                dx * dx + dy * dy
+                                            } ?: -1
+                                        }
+                                    },
+                                    onDragEnd = { activeCorner = -1 },
+                                    onDragCancel = { activeCorner = -1 },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        if (activeCorner in 0..3 && boxSize.width > 0 && boxSize.height > 0) {
+                                            val dx = dragAmount.x / boxSize.width.toFloat()
+                                            val dy = dragAmount.y / boxSize.height.toFloat()
+                                            val updated = corners.toMutableList()
+                                            val cur = updated[activeCorner]
+                                            updated[activeCorner] = androidx.compose.ui.geometry.Offset(
+                                                (cur.x + dx).coerceIn(0f, 1f),
+                                                (cur.y + dy).coerceIn(0f, 1f)
+                                            )
+                                            corners = updated
+                                        }
+                                    }
+                                )
+                            }
+                    ) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.FillBounds
+                        )
+                        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                            val pts = corners.map {
+                                androidx.compose.ui.geometry.Offset(it.x * size.width, it.y * size.height)
+                            }
+                            val path = androidx.compose.ui.graphics.Path().apply {
+                                moveTo(pts[0].x, pts[0].y)
+                                lineTo(pts[1].x, pts[1].y)
+                                lineTo(pts[2].x, pts[2].y)
+                                lineTo(pts[3].x, pts[3].y)
+                                close()
+                            }
+                            drawPath(
+                                path = path,
+                                color = androidx.compose.ui.graphics.Color(0xFF00E5FF),
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.dp.toPx())
+                            )
+                            pts.forEachIndexed { idx, p ->
+                                drawCircle(
+                                    color = if (idx == activeCorner) androidx.compose.ui.graphics.Color.Yellow else androidx.compose.ui.graphics.Color(0xFF00E5FF),
+                                    radius = 10.dp.toPx(),
+                                    center = p
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Text("Unable to load image for perspective crop.")
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = sourceBitmap != null && !isApplying,
+                onClick = {
+                    val bmp = sourceBitmap ?: return@Button
+                    isApplying = true
+                    scope.launch(Dispatchers.IO) {
+                        val outUri = runCatching {
+                            val w = bmp.width.toFloat()
+                            val h = bmp.height.toFloat()
+                            val src = floatArrayOf(
+                                corners[0].x * w, corners[0].y * h,
+                                corners[1].x * w, corners[1].y * h,
+                                corners[2].x * w, corners[2].y * h,
+                                corners[3].x * w, corners[3].y * h
+                            )
+                            val topW = kotlin.math.hypot((src[2] - src[0]).toDouble(), (src[3] - src[1]).toDouble())
+                            val botW = kotlin.math.hypot((src[4] - src[6]).toDouble(), (src[5] - src[7]).toDouble())
+                            val leftH = kotlin.math.hypot((src[6] - src[0]).toDouble(), (src[7] - src[1]).toDouble())
+                            val rightH = kotlin.math.hypot((src[4] - src[2]).toDouble(), (src[5] - src[3]).toDouble())
+                            var outW = ((topW + botW) / 2.0).roundToInt().coerceAtLeast(100)
+                            var outH = ((leftH + rightH) / 2.0).roundToInt().coerceAtLeast(100)
+                            val maxDim = 2480
+                            if (outW > maxDim || outH > maxDim) {
+                                val s = maxDim.toFloat() / maxOf(outW, outH).toFloat()
+                                outW = (outW * s).roundToInt()
+                                outH = (outH * s).roundToInt()
+                            }
+                            val dst = floatArrayOf(
+                                0f, 0f,
+                                outW.toFloat(), 0f,
+                                outW.toFloat(), outH.toFloat(),
+                                0f, outH.toFloat()
+                            )
+                            val matrix = android.graphics.Matrix()
+                            matrix.setPolyToPoly(src, 0, dst, 0, 4)
+                            val warped = android.graphics.Bitmap.createBitmap(outW, outH, android.graphics.Bitmap.Config.ARGB_8888)
+                            val canvas = android.graphics.Canvas(warped)
+                            canvas.drawColor(android.graphics.Color.WHITE)
+                            canvas.drawBitmap(bmp, matrix, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG))
+                            val outFile = File(context.cacheDir, "perspective_${System.currentTimeMillis()}.jpg")
+                            outFile.outputStream().use { out ->
+                                warped.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+                            }
+                            warped.recycle()
+                            Uri.fromFile(outFile)
+                        }.getOrNull()
+                        withContext(Dispatchers.Main) {
+                            isApplying = false
+                            if (outUri != null) onApply(outUri) else onDismiss()
+                        }
+                    }
+                }
+            ) {
+                Text(if (isApplying) "Applying..." else "Apply")
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(
+                    enabled = !isApplying,
+                    onClick = {
+                        corners = listOf(
+                            androidx.compose.ui.geometry.Offset(0f, 0f),
+                            androidx.compose.ui.geometry.Offset(1f, 0f),
+                            androidx.compose.ui.geometry.Offset(1f, 1f),
+                            androidx.compose.ui.geometry.Offset(0f, 1f)
+                        )
+                    }
+                ) {
+                    Text("Reset")
+                }
+                TextButton(enabled = !isApplying, onClick = onDismiss) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        }
+    )
 }
 
 /**
@@ -1018,6 +1296,10 @@ private fun CameraScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     
     var imageCapture: ImageCapture? by remember { mutableStateOf(null) }
+    var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_OFF) }
+    LaunchedEffect(flashMode, imageCapture) {
+        imageCapture?.flashMode = flashMode
+    }
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
     
     Box(modifier = Modifier.fillMaxSize()) {
@@ -1108,7 +1390,26 @@ private fun CameraScreen(
             }
             
             // Placeholder for symmetry
-            Spacer(modifier = Modifier.size(56.dp))
+            // Flash toggle button
+            FloatingActionButton(
+                onClick = {
+                    flashMode = when (flashMode) {
+                        ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_AUTO
+                        ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
+                        else -> ImageCapture.FLASH_MODE_OFF
+                    }
+                },
+                containerColor = MaterialTheme.colorScheme.surface
+            ) {
+                Icon(
+                    imageVector = when (flashMode) {
+                        ImageCapture.FLASH_MODE_ON -> Icons.Default.FlashOn
+                        ImageCapture.FLASH_MODE_AUTO -> Icons.Default.FlashAuto
+                        else -> Icons.Default.FlashOff
+                    },
+                    contentDescription = "Toggle Flash"
+                )
+            }
         }
     }
 }

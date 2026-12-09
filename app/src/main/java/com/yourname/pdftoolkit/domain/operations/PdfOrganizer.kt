@@ -548,4 +548,95 @@ class PdfOrganizer {
             try { tempFile?.delete() } catch (_: Exception) {}
         }
     }
+
+    /**
+     * Insert a blank page at [insertAfterPage] (0 = before page 1, pageCount = at end).
+     */
+    suspend fun insertBlankPage(
+        context: Context,
+        inputUri: Uri,
+        outputStream: OutputStream,
+        insertAfterPage: Int,
+        onProgress: (Float) -> Unit = {}
+    ): Result<OrganizeResult> = withContext(Dispatchers.IO) {
+        var document: PDDocument? = null
+        try {
+            onProgress(0.2f)
+            val inputStream = context.contentResolver.openInputStream(inputUri)
+                ?: return@withContext Result.failure(IllegalStateException("Cannot open input file"))
+            document = PDDocument.load(inputStream, MemoryUsageSetting.setupTempFileOnly())
+            val origCount = document.numberOfPages
+            val refBox = if (origCount > 0) {
+                val idx = (insertAfterPage - 1).coerceIn(0, origCount - 1)
+                document.getPage(idx).mediaBox
+            } else {
+                com.tom_roush.pdfbox.pdmodel.common.PDRectangle.A4
+            }
+            val blankPage = com.tom_roush.pdfbox.pdmodel.PDPage(refBox)
+            val targetIdx = insertAfterPage.coerceIn(0, origCount)
+            if (targetIdx >= origCount) {
+                document.addPage(blankPage)
+            } else {
+                document.pages.insertBefore(blankPage, document.getPage(targetIdx))
+            }
+            onProgress(0.8f)
+            document.save(outputStream)
+            outputStream.flush()
+            onProgress(1.0f)
+            Result.success(OrganizeResult(origCount, document.numberOfPages))
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            try { document?.close() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Insert all pages from [externalUri] at [insertAfterPage] (0 = beginning, origCount = end).
+     */
+    suspend fun insertExternalPdf(
+        context: Context,
+        inputUri: Uri,
+        externalUri: Uri,
+        outputStream: OutputStream,
+        insertAfterPage: Int,
+        onProgress: (Float) -> Unit = {}
+    ): Result<OrganizeResult> = withContext(Dispatchers.IO) {
+        var targetDoc: PDDocument? = null
+        var extDoc: PDDocument? = null
+        var mergedDoc: PDDocument? = null
+        try {
+            onProgress(0.15f)
+            val in1 = context.contentResolver.openInputStream(inputUri)
+                ?: return@withContext Result.failure(IllegalStateException("Cannot open primary PDF"))
+            val in2 = context.contentResolver.openInputStream(externalUri)
+                ?: return@withContext Result.failure(IllegalStateException("Cannot open external PDF"))
+            targetDoc = PDDocument.load(in1, MemoryUsageSetting.setupTempFileOnly())
+            extDoc = PDDocument.load(in2, MemoryUsageSetting.setupTempFileOnly())
+            val origCount = targetDoc.numberOfPages
+            val splitAt = insertAfterPage.coerceIn(0, origCount)
+            mergedDoc = PDDocument(MemoryUsageSetting.setupTempFileOnly())
+            onProgress(0.45f)
+            for (i in 0 until splitAt) {
+                mergedDoc.importPage(targetDoc.getPage(i))
+            }
+            for (i in 0 until extDoc.numberOfPages) {
+                mergedDoc.importPage(extDoc.getPage(i))
+            }
+            for (i in splitAt until origCount) {
+                mergedDoc.importPage(targetDoc.getPage(i))
+            }
+            onProgress(0.85f)
+            mergedDoc.save(outputStream)
+            outputStream.flush()
+            onProgress(1.0f)
+            Result.success(OrganizeResult(origCount, mergedDoc.numberOfPages))
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            try { mergedDoc?.close() } catch (_: Exception) {}
+            try { extDoc?.close() } catch (_: Exception) {}
+            try { targetDoc?.close() } catch (_: Exception) {}
+        }
+    }
 }

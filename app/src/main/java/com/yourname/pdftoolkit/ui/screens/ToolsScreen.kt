@@ -229,6 +229,11 @@ fun ToolsScreen(
         derivedStateOf { allTools.filter { favoriteIds.contains(it.id) } }
     }
 
+    var isListView by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        isListView = com.yourname.pdftoolkit.util.ToolSettingsStore.loadBoolean(context, "tools_ui", "is_list_view") ?: false
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -245,26 +250,46 @@ fun ToolsScreen(
             )
         }
 
-        // Search
+        // Search + View Toggle
         item {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text(stringResource(R.string.tools_search_hint)) },
-                leadingIcon = {
-                    Icon(Icons.Default.Search, contentDescription = null)
-                },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_cancel))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text(stringResource(R.string.tools_search_hint)) },
+                    leadingIcon = {
+                        Icon(Icons.Default.Search, contentDescription = null)
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_cancel))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier.weight(1f)
+                )
+                FilledTonalIconButton(
+                    onClick = {
+                        val next = !isListView
+                        isListView = next
+                        scope.launch {
+                            com.yourname.pdftoolkit.util.ToolSettingsStore.saveBoolean(context, "tools_ui", "is_list_view", next)
                         }
                     }
-                },
-                singleLine = true,
-                shape = MaterialTheme.shapes.large,
-                modifier = Modifier.fillMaxWidth()
-            )
+                ) {
+                    Icon(
+                        imageVector = if (isListView) Icons.Default.GridView else Icons.Default.ViewList,
+                        contentDescription = if (isListView) "Switch to Grid View" else "Switch to List View"
+                    )
+                }
+            }
         }
 
         if (trimmedQuery.isNotEmpty()) {
@@ -286,6 +311,7 @@ fun ToolsScreen(
                 item {
                     ToolGrid(
                         tools = searchResults,
+                        isListView = isListView,
                         onToolClick = ::handleToolClick
                     )
                 }
@@ -317,6 +343,7 @@ fun ToolsScreen(
                 item {
                     ToolGrid(
                         tools = favoriteTools,
+                        isListView = isListView,
                         onToolClick = ::handleToolClick
                     )
                 }
@@ -333,6 +360,7 @@ fun ToolsScreen(
                     item {
                         ToolGrid(
                             tools = sectionTools,
+                            isListView = isListView,
                             onToolClick = ::handleToolClick
                         )
                     }
@@ -391,11 +419,73 @@ private fun SectionHeader(title: String) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ToolGrid(
     tools: List<ToolItem>,
+    isListView: Boolean = false,
     onToolClick: (ToolItem) -> Unit
 ) {
+    if (isListView) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            tools.forEach { tool ->
+                Card(
+                    onClick = { onToolClick(tool) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = tool.icon,
+                                contentDescription = tool.getTitle(),
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier
+                                    .padding(8.dp)
+                                    .size(24.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tool.getTitle(),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = tool.getDescription(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
     // Use a 3-column grid for compact display
     val rows = tools.chunked(3)
 
@@ -635,6 +725,14 @@ fun getAllTools(): List<ToolItem> = listOf(
         icon = Icons.Default.ContentCopy,
         section = ToolSection.ORGANIZE,
         screen = Screen.Extract
+    ),
+    ToolItem(
+        id = "crop_pdf",
+        titleResId = R.string.tool_crop_pdf,
+        descResId = R.string.desc_crop_pdf,
+        icon = Icons.Default.Crop,
+        section = ToolSection.ORGANIZE,
+        screen = Screen.CropPdf
     ),
     ToolItem(
         id = "print_studio",

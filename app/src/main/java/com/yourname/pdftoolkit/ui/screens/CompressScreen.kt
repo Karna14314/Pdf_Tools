@@ -58,6 +58,22 @@ fun CompressScreen(
     var compressionMode by remember { mutableStateOf(CompressionMode.HYBRID) }
     var compressionSliderValue by remember { mutableStateOf(50f) }
     var targetSizeText by remember { mutableStateOf("") }
+    var settingsLoaded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        com.yourname.pdftoolkit.util.ToolSettingsStore.loadString(context, "compress", "mode")?.let { saved ->
+            runCatching { CompressionMode.valueOf(saved) }.getOrNull()?.let { compressionMode = it }
+        }
+        com.yourname.pdftoolkit.util.ToolSettingsStore.loadString(context, "compress", "slider")?.toFloatOrNull()?.let {
+            compressionSliderValue = it.coerceIn(0f, 100f)
+        }
+        settingsLoaded = true
+    }
+    LaunchedEffect(compressionMode, compressionSliderValue, settingsLoaded) {
+        if (!settingsLoaded) return@LaunchedEffect
+        com.yourname.pdftoolkit.util.ToolSettingsStore.saveString(context, "compress", "mode", compressionMode.name)
+        com.yourname.pdftoolkit.util.ToolSettingsStore.saveString(context, "compress", "slider", compressionSliderValue.toString())
+    }
     
     // Derive CompressionLevel from slider position
     val compressionLevel = when {

@@ -19,7 +19,29 @@ import java.io.OutputStream
  */
 object OutputFolderManager {
     
-    private const val APP_FOLDER_NAME = "PDF Toolkit"
+    private const val DEFAULT_APP_FOLDER_NAME = "PDF Toolkit"
+    private const val KEY_CUSTOM_SUBFOLDER = "custom_export_subfolder"
+
+    fun getExportSubfolderName(context: Context): String {
+        val raw = context.getSharedPreferences("pdf_toolkit_settings", Context.MODE_PRIVATE)
+            .getString(KEY_CUSTOM_SUBFOLDER, DEFAULT_APP_FOLDER_NAME)
+            ?.trim()
+            .orEmpty()
+        return raw.ifBlank { DEFAULT_APP_FOLDER_NAME }
+    }
+
+    fun setExportSubfolderName(context: Context, folderName: String) {
+        val sanitized = folderName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .ifBlank { DEFAULT_APP_FOLDER_NAME }
+        context.getSharedPreferences("pdf_toolkit_settings", Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_CUSTOM_SUBFOLDER, sanitized)
+            .apply()
+    }
+
+    fun getDisplayExportPath(context: Context): String {
+        return "Documents/${getExportSubfolderName(context)}"
+    }
     
     /**
      * Get or create the app's output folder.
@@ -27,12 +49,13 @@ object OutputFolderManager {
      * On older versions, uses public Documents directory.
      */
     fun getOutputFolder(context: Context): File? {
+        val folderName = getExportSubfolderName(context)
         return try {
             // On all versions, use public Documents directory
             // This ensures files are visible in file managers
             @Suppress("DEPRECATION")
             val documentsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-            val appFolder = File(documentsDir, APP_FOLDER_NAME)
+            val appFolder = File(documentsDir, folderName)
             
             if (!appFolder.exists()) {
                 appFolder.mkdirs()
@@ -41,7 +64,7 @@ object OutputFolderManager {
             appFolder
         } catch (e: Exception) {
             // Fallback to internal storage only if public storage fails
-            File(context.filesDir, APP_FOLDER_NAME).also {
+            File(context.filesDir, folderName).also {
                 if (!it.exists()) it.mkdirs()
             }
         }
@@ -138,7 +161,7 @@ object OutputFolderManager {
             val contentValues = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
                 put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOCUMENTS}/$APP_FOLDER_NAME")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOCUMENTS}/${getExportSubfolderName(context)}")
             }
             
             val uri = context.contentResolver.insert(
@@ -180,7 +203,7 @@ object OutputFolderManager {
                 put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
                 put(
                     MediaStore.MediaColumns.RELATIVE_PATH,
-                    "${Environment.DIRECTORY_DOCUMENTS}/$APP_FOLDER_NAME"
+                    "${Environment.DIRECTORY_DOCUMENTS}/${getExportSubfolderName(context)}"
                 )
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
@@ -237,15 +260,16 @@ object OutputFolderManager {
      * Get the path to the app's output folder for display.
      */
     fun getOutputFolderPath(context: Context): String {
+        val subfolder = getExportSubfolderName(context)
         return try {
             val folder = getOutputFolder(context)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                "Documents/$APP_FOLDER_NAME"
+                "Documents/$subfolder"
             } else {
-                folder?.absolutePath ?: "Documents/$APP_FOLDER_NAME"
+                folder?.absolutePath ?: "Documents/$subfolder"
             }
         } catch (e: Exception) {
-            "Documents/$APP_FOLDER_NAME"
+            "Documents/$subfolder"
         }
     }
     

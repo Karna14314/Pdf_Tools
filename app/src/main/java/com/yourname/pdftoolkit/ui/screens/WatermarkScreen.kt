@@ -204,6 +204,26 @@ fun WatermarkScreen(
     val context = LocalContext.current
     val state by viewModel.state.collectAsState()
     val scope = rememberCoroutineScope()
+    var settingsLoaded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        com.yourname.pdftoolkit.util.ToolSettingsStore.loadString(context, "watermark", "text")?.let {
+            if (it.isNotEmpty()) viewModel.updateWatermarkText(it)
+        }
+        com.yourname.pdftoolkit.util.ToolSettingsStore.loadString(context, "watermark", "position")?.let { saved ->
+            runCatching { WatermarkPosition.valueOf(saved) }.getOrNull()?.let { viewModel.setPosition(it) }
+        }
+        com.yourname.pdftoolkit.util.ToolSettingsStore.loadString(context, "watermark", "opacity")?.toFloatOrNull()?.let {
+            viewModel.setOpacity(it.coerceIn(0.05f, 1f))
+        }
+        settingsLoaded = true
+    }
+    LaunchedEffect(state.watermarkText, state.position, state.opacity, settingsLoaded) {
+        if (!settingsLoaded) return@LaunchedEffect
+        com.yourname.pdftoolkit.util.ToolSettingsStore.saveString(context, "watermark", "text", state.watermarkText)
+        com.yourname.pdftoolkit.util.ToolSettingsStore.saveString(context, "watermark", "position", state.position.name)
+        com.yourname.pdftoolkit.util.ToolSettingsStore.saveString(context, "watermark", "opacity", state.opacity.toString())
+    }
     
     // Auto-load initial file if provided
     LaunchedEffect(initialUri) {

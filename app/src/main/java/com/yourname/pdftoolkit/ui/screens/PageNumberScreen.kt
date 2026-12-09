@@ -49,6 +49,26 @@ fun PageNumberScreen(
     var format by remember { mutableStateOf(PageNumberFormat.WITH_TOTAL) }
     var fontSize by remember { mutableStateOf(10f) }
     var startPage by remember { mutableStateOf(1) }
+    var settingsLoaded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        com.yourname.pdftoolkit.util.ToolSettingsStore.loadString(context, "page_number", "position")?.let { saved ->
+            runCatching { PageNumberPosition.valueOf(saved) }.getOrNull()?.let { position = it }
+        }
+        com.yourname.pdftoolkit.util.ToolSettingsStore.loadString(context, "page_number", "format")?.let { saved ->
+            runCatching { PageNumberFormat.valueOf(saved) }.getOrNull()?.let { format = it }
+        }
+        com.yourname.pdftoolkit.util.ToolSettingsStore.loadString(context, "page_number", "font_size")?.toFloatOrNull()?.let {
+            fontSize = it.coerceIn(6f, 36f)
+        }
+        settingsLoaded = true
+    }
+    LaunchedEffect(position, format, fontSize, settingsLoaded) {
+        if (!settingsLoaded) return@LaunchedEffect
+        com.yourname.pdftoolkit.util.ToolSettingsStore.saveString(context, "page_number", "position", position.name)
+        com.yourname.pdftoolkit.util.ToolSettingsStore.saveString(context, "page_number", "format", format.name)
+        com.yourname.pdftoolkit.util.ToolSettingsStore.saveString(context, "page_number", "font_size", fontSize.toString())
+    }
     var isProcessing by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(0f) }
     var showResult by remember { mutableStateOf(false) }

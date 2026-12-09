@@ -43,6 +43,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.geometry.Size
@@ -102,7 +105,7 @@ import androidx.compose.ui.platform.testTag
  * PDF Viewer Screen with annotation support.
  * Supports zoom, scroll, page navigation, highlighting, and marking.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun PdfViewerScreen(
     pdfUri: Uri?,
@@ -215,6 +218,17 @@ fun PdfViewerScreen(
     val viewerPrefs = remember(context) {
         context.getSharedPreferences("pdf_viewer_prefs", Context.MODE_PRIVATE)
     }
+    var readingMode by remember {
+        mutableStateOf(
+            runCatching {
+                PdfReadingMode.valueOf(
+                    viewerPrefs.getString("reading_mode", PdfReadingMode.VERTICAL.name)
+                        ?: PdfReadingMode.VERTICAL.name
+                )
+            }.getOrDefault(PdfReadingMode.VERTICAL)
+        )
+    }
+    var showReadingModeDialog by remember { mutableStateOf(false) }
     var keepScreenOn by remember {
         mutableStateOf(viewerPrefs.getBoolean("keep_screen_on", false))
     }
@@ -251,11 +265,46 @@ fun PdfViewerScreen(
         }
     }
     
+    // Handle UI State
+    val totalPages = (uiState as? PdfViewerUiState.Loaded)?.totalPages ?: 0
+
     val listState = rememberLazyListState()
-    
-    // Track visible page based on scroll position using derivedStateOf to prevent excessive recompositions
-    val currentPage by remember(listState) {
-        androidx.compose.runtime.derivedStateOf { listState.firstVisibleItemIndex + 1 }
+    val pagerCount = when (readingMode) {
+        PdfReadingMode.DUAL -> ((totalPages + 1) / 2).coerceAtLeast(1)
+        else -> totalPages.coerceAtLeast(1)
+    }
+    val pagerState = rememberPagerState(pageCount = { pagerCount })
+
+    suspend fun navigateToPageIndex(pageIdx: Int, animate: Boolean = true) {
+        val clamped = pageIdx.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+        when (readingMode) {
+            PdfReadingMode.VERTICAL -> {
+                if (animate) listState.animateScrollToItem(clamped) else listState.scrollToItem(clamped)
+            }
+            PdfReadingMode.HORIZONTAL -> {
+                if (animate) pagerState.animateScrollToPage(clamped) else pagerState.scrollToPage(clamped)
+            }
+            PdfReadingMode.DUAL -> {
+                val spreadIdx = clamped / 2
+                if (animate) pagerState.animateScrollToPage(spreadIdx) else pagerState.scrollToPage(spreadIdx)
+            }
+        }
+    }
+
+    // Track visible page based on scroll position / pager position
+    val currentPage by remember(listState, pagerState, readingMode, totalPages) {
+        androidx.compose.runtime.derivedStateOf {
+            when (readingMode) {
+                PdfReadingMode.VERTICAL -> listState.firstVisibleItemIndex + 1
+                PdfReadingMode.HORIZONTAL -> (pagerState.currentPage + 1).coerceAtMost(totalPages.coerceAtLeast(1))
+                PdfReadingMode.DUAL -> ((pagerState.currentPage * 2) + 1).coerceAtMost(totalPages.coerceAtLeast(1))
+            }
+        }
+    }
+    val isAnyScrolling by remember(listState, pagerState, readingMode) {
+        androidx.compose.runtime.derivedStateOf {
+            if (readingMode == PdfReadingMode.VERTICAL) listState.isScrollInProgress else pagerState.isScrollInProgress
+        }
     }
 
     // Scroll-driven toolbar visibility
@@ -279,8 +328,8 @@ fun PdfViewerScreen(
 
     // Show floating page indicator when scrolling
     var showPageIndicator by remember { mutableStateOf(false) }
-    LaunchedEffect(listState.isScrollInProgress, currentPage) {
-        if (listState.isScrollInProgress) {
+    LaunchedEffect(isAnyScrolling, currentPage) {
+        if (isAnyScrolling) {
             showPageIndicator = true
         } else if (showPageIndicator) {
             kotlinx.coroutines.delay(1500)
@@ -307,7 +356,7 @@ fun PdfViewerScreen(
         if (searchState.matches.isNotEmpty()) {
             val match = searchState.matches.getOrNull(searchState.currentMatchIndex)
             if (match != null) {
-                listState.animateScrollToItem(match.pageIndex)
+                navigateToPageIndex(match.pageIndex, animate = true)
             }
         }
     }
@@ -333,9 +382,6 @@ fun PdfViewerScreen(
             viewModel.loadPdf(context.applicationContext, pdfUri, "", savedPage = savedPage)
         }
     }
-    
-    // Handle UI State
-    val totalPages = (uiState as? PdfViewerUiState.Loaded)?.totalPages ?: 0
 
     // Restore last viewed page when document finishes loading
     var restoredForUri by remember(pdfUri) { mutableStateOf(false) }
@@ -345,15 +391,15 @@ fun PdfViewerScreen(
             restoredForUri = true
             val savedPage = viewerPrefs.getInt("last_page_${pdfUri.toString().hashCode()}", 0)
             if (savedPage in 1 until loaded.totalPages) {
-                listState.scrollToItem(savedPage)
+                navigateToPageIndex(savedPage, animate = false)
             }
         }
     }
 
     // Persist current page index as user scrolls
-    LaunchedEffect(pdfUri, totalPages) {
+    LaunchedEffect(pdfUri, totalPages, readingMode) {
         if (pdfUri != null && totalPages > 0) {
-            snapshotFlow { listState.firstVisibleItemIndex }
+            snapshotFlow { currentPage - 1 }
                 .collect { pageIdx ->
                     viewerPrefs.edit()
                         .putInt("last_page_${pdfUri.toString().hashCode()}", pageIdx)
@@ -588,6 +634,14 @@ fun PdfViewerScreen(
                                 }
                             )
                             DropdownMenuItem(
+                                text = { Text("Reading Mode: ${readingMode.label}") },
+                                leadingIcon = { Icon(Icons.Default.ChromeReaderMode, null) },
+                                onClick = {
+                                    showMenu = false
+                                    showReadingModeDialog = true
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text(if (keepScreenOn) "Keep Screen On: ON" else "Keep Screen On: OFF") },
                                 leadingIcon = {
                                     Icon(
@@ -763,6 +817,8 @@ fun PdfViewerScreen(
                     PdfPagesContent(
                         totalPages = totalPages,
                         currentPage = currentPage,
+                        readingMode = readingMode,
+                        pagerState = pagerState,
                         loadPage = { viewModel.loadPage(it) },
                         getPageState = { viewModel.getPageState(it) },
                         onRetryPage = { viewModel.retryPage(it) },
@@ -770,11 +826,15 @@ fun PdfViewerScreen(
                         scale = scale,
                         onScaleChange = { scale = it },
                         offsetX = offsetX,
+                        offsetY = offsetY,
                         onOffsetChange = { x, y ->
                             offsetX = x
                             offsetY = y
                         },
                         listState = listState,
+                        onNavigateToPage = { pageIdx ->
+                            scope.launch { navigateToPageIndex(pageIdx, animate = true) }
+                        },
                         isEditMode = isEditMode,
                         selectedTool = selectedAnnotationTool,
                         selectedColor = selectedColor,
@@ -943,10 +1003,52 @@ fun PdfViewerScreen(
             currentPage = currentPage,
             totalPages = totalPages,
             onPageSelected = { page ->
-                scope.launch { listState.animateScrollToItem(page - 1) }
+                scope.launch { navigateToPageIndex(page - 1, animate = true) }
                 showPageSelector = false
             },
             onDismiss = { showPageSelector = false }
+        )
+    }
+
+    // Reading mode dialog
+    if (showReadingModeDialog) {
+        AlertDialog(
+            onDismissRequest = { showReadingModeDialog = false },
+            title = { Text("Reading Mode") },
+            text = {
+                Column {
+                    PdfReadingMode.entries.forEach { mode ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    val targetPageIdx = (currentPage - 1).coerceAtLeast(0)
+                                    readingMode = mode
+                                    scale = 1f
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                    viewerPrefs.edit().putString("reading_mode", mode.name).apply()
+                                    showReadingModeDialog = false
+                                    scope.launch { navigateToPageIndex(targetPageIdx, animate = false) }
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = readingMode == mode,
+                                onClick = null
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(mode.label)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showReadingModeDialog = false }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            }
         )
     }
     
@@ -1592,10 +1694,19 @@ private fun ErrorState(
  * Uses LazyColumn with beyondBoundsLayout to preload pages outside viewport.
  * This ensures pages are available when panning while zoomed.
  */
+enum class PdfReadingMode(val label: String) {
+    VERTICAL("Vertical Scroll"),
+    HORIZONTAL("Horizontal Page"),
+    DUAL("Dual Page")
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun PdfPagesContent(
     totalPages: Int,
     currentPage: Int,
+    readingMode: PdfReadingMode,
+    pagerState: PagerState,
     loadPage: suspend (Int) -> Bitmap?,
     getPageState: (Int) -> PdfViewerViewModel.PageRenderState,
     onRetryPage: (Int) -> Unit,
@@ -1603,8 +1714,10 @@ private fun PdfPagesContent(
     scale: Float,
     onScaleChange: (Float) -> Unit,
     offsetX: Float,
+    offsetY: Float,
     onOffsetChange: (Float, Float) -> Unit,
     listState: LazyListState,
+    onNavigateToPage: (Int) -> Unit,
     isEditMode: Boolean,
     selectedTool: AnnotationTool,
     selectedColor: Color,
@@ -1641,6 +1754,8 @@ private fun PdfPagesContent(
     // Use rememberUpdatedState to get latest values inside pointerInput without restarting
     val currentScale by rememberUpdatedState(scale)
     val currentOffsetX by rememberUpdatedState(offsetX)
+    val currentOffsetY by rememberUpdatedState(offsetY)
+    val currentReadingMode by rememberUpdatedState(readingMode)
     val currentOnScaleChange by rememberUpdatedState(onScaleChange)
     val currentOnOffsetChange by rememberUpdatedState(onOffsetChange)
     val currentContainerSize by rememberUpdatedState(containerSize)
@@ -1680,13 +1795,27 @@ private fun PdfPagesContent(
                                 if (newScale > 1f) {
                                     val newOffsetX = (currentOffsetX + panChange.x)
                                         .coerceIn(-maxOffsetX, maxOffsetX)
-                                    currentOnOffsetChange(newOffsetX, 0f)
-                                    if (panChange.y != 0f) {
-                                        // The LazyColumn lives inside the scaled graphicsLayer,
-                                        // so raw scroll deltas are magnified by the zoom factor
-                                        // while horizontal translationX is not. Compensate so
-                                        // H/V pan sensitivity matches at any zoom (#141).
-                                        listState.dispatchRawDelta(-panChange.y / newScale)
+                                    if (currentReadingMode == PdfReadingMode.VERTICAL) {
+                                        val containerHeight = currentContainerSize.height.toFloat()
+                                        val minOffsetY = -(containerHeight * (newScale - 1f)).coerceAtLeast(0f)
+                                        var newOffsetY = currentOffsetY
+                                        if (panChange.y != 0f) {
+                                            val desiredDelta = -panChange.y / newScale
+                                            val consumed = listState.dispatchRawDelta(desiredDelta)
+                                            val unconsumed = desiredDelta - consumed
+                                            if (kotlin.math.abs(unconsumed) > 0.01f) {
+                                                // Compensate remaining edge pan 1:1 in screen space (e.g. 1-page PDFs)
+                                                newOffsetY = (newOffsetY - unconsumed * newScale)
+                                                    .coerceIn(minOffsetY, 0f)
+                                            }
+                                        }
+                                        currentOnOffsetChange(newOffsetX, newOffsetY)
+                                    } else {
+                                        val containerHeight = currentContainerSize.height.toFloat()
+                                        val minOffsetY = -(containerHeight * (newScale - 1f)).coerceAtLeast(0f)
+                                        val newOffsetY = (currentOffsetY + panChange.y)
+                                            .coerceIn(minOffsetY, 0f)
+                                        currentOnOffsetChange(newOffsetX, newOffsetY)
                                     }
                                 } else {
                                     currentOnOffsetChange(0f, 0f)
@@ -1721,37 +1850,26 @@ private fun PdfPagesContent(
                     scaleX = scale
                     scaleY = scale
                     translationX = offsetX
-                    translationY = 0f
+                    translationY = offsetY
                     transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f) // Top-center anchor
                 }
         ) {
-            LazyColumn(
-                state = listState,
-                // Keep vertical scrolling owned by LazyColumn so zoomed pages never pan into blank viewport space.
-                userScrollEnabled = (!isEditMode || selectedTool == AnnotationTool.NONE) && scale <= 1f,
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                contentPadding = PaddingValues(top = 0.dp, bottom = 8.dp + extraBottomPaddingDp)
-            ) {
-                items(
-                    count = totalPages,
-                    key = { it }
-                ) { index ->
-                    val pageMatches = remember(searchState.matches, index) {
-                        searchState.matches.filter { it.pageIndex == index }
+            val renderPage: @Composable (Int, Modifier) -> Unit = { index, pageModifier ->
+                val pageMatches = remember(searchState.matches, index) {
+                    searchState.matches.filter { it.pageIndex == index }
+                }
+                val currentMatchIndexOnPage = remember(searchState.currentMatchIndex, searchState.matches, pageMatches, index) {
+                    val currentGlobalResult = searchState.matches.getOrNull(searchState.currentMatchIndex)
+                    if (currentGlobalResult != null && currentGlobalResult.pageIndex == index) {
+                        pageMatches.indexOf(currentGlobalResult)
+                    } else {
+                        -1
                     }
-                    val currentMatchIndexOnPage = remember(searchState.currentMatchIndex, searchState.matches, pageMatches, index) {
-                        val currentGlobalResult = searchState.matches.getOrNull(searchState.currentMatchIndex)
-                        if (currentGlobalResult != null && currentGlobalResult.pageIndex == index) {
-                            pageMatches.indexOf(currentGlobalResult)
-                        } else {
-                            -1
-                        }
-                    }
-                    val pageAnnotations = remember(annotations, index) {
-                        annotations.filter { it.pageIndex == index }
-                    }
-
+                }
+                val pageAnnotations = remember(annotations, index) {
+                    annotations.filter { it.pageIndex == index }
+                }
+                Box(modifier = pageModifier) {
                     PdfPageWithAnnotations(
                         pageIndex = index,
                         loadPage = loadPage,
@@ -1768,8 +1886,6 @@ private fun PdfPagesContent(
                         pageMatches = pageMatches,
                         currentMatchIndexOnPage = currentMatchIndexOnPage,
                         onPageSizeChanged = { size ->
-                            // Track size of the currently visible page for accurate pan bounds
-                            // currentPage is 1-indexed, index is 0-indexed
                             if (index == currentPage - 1 && size.width > 0 && size.height > 0) {
                                 pageSize = size
                             }
@@ -1792,8 +1908,71 @@ private fun PdfPagesContent(
                         selectEndCharIndex = selectEndCharIndex,
                         onSelectionChange = onSelectionChange,
                         viewModel = viewModel,
-                        listState = listState
+                        isScrollInProgress = if (readingMode == PdfReadingMode.VERTICAL) listState.isScrollInProgress else pagerState.isScrollInProgress,
+                        onNavigateToPage = onNavigateToPage
                     )
+                }
+            }
+
+            when (readingMode) {
+                PdfReadingMode.VERTICAL -> {
+                    LazyColumn(
+                        state = listState,
+                        // Keep vertical scrolling owned by LazyColumn so zoomed pages never pan into blank viewport space.
+                        userScrollEnabled = (!isEditMode || selectedTool == AnnotationTool.NONE) && scale <= 1f,
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        contentPadding = PaddingValues(top = 0.dp, bottom = 8.dp + extraBottomPaddingDp)
+                    ) {
+                        items(
+                            count = totalPages,
+                            key = { it }
+                        ) { index ->
+                            renderPage(index, Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+                PdfReadingMode.HORIZONTAL -> {
+                    HorizontalPager(
+                        state = pagerState,
+                        userScrollEnabled = (!isEditMode || selectedTool == AnnotationTool.NONE) && scale <= 1f,
+                        modifier = Modifier.fillMaxSize(),
+                        key = { it }
+                    ) { index ->
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            renderPage(index, Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+                PdfReadingMode.DUAL -> {
+                    HorizontalPager(
+                        state = pagerState,
+                        userScrollEnabled = (!isEditMode || selectedTool == AnnotationTool.NONE) && scale <= 1f,
+                        modifier = Modifier.fillMaxSize(),
+                        key = { it }
+                    ) { spreadIndex ->
+                        val leftIdx = spreadIndex * 2
+                        val rightIdx = leftIdx + 1
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (leftIdx < totalPages) {
+                                renderPage(leftIdx, Modifier.weight(1f))
+                            }
+                            if (rightIdx < totalPages) {
+                                renderPage(rightIdx, Modifier.weight(1f))
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1838,7 +2017,8 @@ private fun PdfPageWithAnnotations(
     selectEndCharIndex: Int,
     onSelectionChange: (Int, Int, Int) -> Unit,
     viewModel: PdfViewerViewModel,
-    listState: LazyListState
+    isScrollInProgress: Boolean,
+    onNavigateToPage: (Int) -> Unit
 ) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     val haptic = LocalHapticFeedback.current
@@ -1930,13 +2110,13 @@ private fun PdfPageWithAnnotations(
                                                     normY in (link.top - 0.015f)..(link.bottom + 0.015f)
                                             }
                                             if (hit != null) {
-                                                listState.animateScrollToItem(hit.targetPageIndex)
+                                                onNavigateToPage(hit.targetPageIndex)
                                             }
                                         }
                                     }
                                 },
                                 onLongPress = { touchOffset ->
-                                    if (listState.isScrollInProgress) return@detectTapGestures
+                                    if (isScrollInProgress) return@detectTapGestures
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     scope.launch {
                                         val bmp = safeBitmap ?: return@launch

@@ -668,4 +668,6 @@ Saved to: %1$s</string>
     <!-- Invert PDF -->
     <string name="tool_invert_pdf">Invert PDF</string>
     <string name="desc_invert_pdf">Invert PDF page colors for dark-mode reading</string>
+    <string name="tool_crop_pdf">Crop PDF</string>
+    <string name="desc_crop_pdf">Trim margins on PDF pages</string>
 </resources>

@@ -11,6 +11,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -59,6 +62,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingIsLoading: Boolean = false
     private var pendingDocUri: Uri? = null
     private var pendingDocName: String? = null
+    private var pendingShareUri: Uri? = null
+    private var pendingShareName: String? = null
 
     // Compose state holders for handling intents while app is running
     private var pdfUriState: androidx.compose.runtime.MutableState<Uri?>? = null
@@ -66,6 +71,8 @@ class MainActivity : AppCompatActivity() {
     private var isLoadingState: androidx.compose.runtime.MutableState<Boolean>? = null
     private var docUriState: androidx.compose.runtime.MutableState<Uri?>? = null
     private var docNameState: androidx.compose.runtime.MutableState<String?>? = null
+    private var shareUriState: androidx.compose.runtime.MutableState<Uri?>? = null
+    private var shareNameState: androidx.compose.runtime.MutableState<String?>? = null
     
     override fun onCreate(savedInstanceState: Bundle?) {
         // Language is already applied by PdfToolkitApplication.onCreate() before any
@@ -99,6 +106,8 @@ class MainActivity : AppCompatActivity() {
                     val isLoading = remember { mutableStateOf(pendingIsLoading) }
                     val docUri = remember { mutableStateOf(pendingDocUri) }
                     val docName = remember { mutableStateOf(pendingDocName) }
+                    val shareUri = remember { mutableStateOf(pendingShareUri) }
+                    val shareName = remember { mutableStateOf(pendingShareName) }
 
                     // Store references for onNewIntent updates
                     pdfUriState = pdfUri
@@ -106,6 +115,8 @@ class MainActivity : AppCompatActivity() {
                     docUriState = docUri
                     docNameState = docName
                     isLoadingState = isLoading
+                    shareUriState = shareUri
+                    shareNameState = shareName
                     
                     // Observe rating request
                     LaunchedEffect(Unit) {
@@ -134,6 +145,74 @@ class MainActivity : AppCompatActivity() {
                             initialDocUri = docUri.value,
                             initialDocName = docName.value
                         )
+
+                        val incomingShareUri = shareUri.value
+                        if (incomingShareUri != null) {
+                            val incomingShareName = shareName.value ?: "Shared PDF"
+                            androidx.compose.material3.AlertDialog(
+                                onDismissRequest = {
+                                    shareUri.value = null
+                                    shareName.value = null
+                                },
+                                title = { androidx.compose.material3.Text("Open Shared PDF With") },
+                                text = {
+                                    androidx.compose.foundation.layout.Column {
+                                        androidx.compose.material3.Text(
+                                            text = incomingShareName,
+                                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        androidx.compose.foundation.layout.Spacer(modifier = androidx.compose.ui.Modifier.height(8.dp))
+                                        val chooserActions = listOf(
+                                            "View PDF" to {
+                                                pdfUri.value = incomingShareUri
+                                                pdfName.value = incomingShareName
+                                            },
+                                            "Compress PDF" to {
+                                                navController.navigate(
+                                                    "compress?uri=${Uri.encode(incomingShareUri.toString())}&name=${Uri.encode(incomingShareName)}"
+                                                )
+                                            },
+                                            "Add Watermark" to {
+                                                navController.navigate(
+                                                    "watermark?uri=${Uri.encode(incomingShareUri.toString())}&name=${Uri.encode(incomingShareName)}"
+                                                )
+                                            },
+                                            "Split PDF" to { navController.navigate(com.yourname.pdftoolkit.ui.navigation.Screen.Split.route) },
+                                            "Crop PDF" to { navController.navigate(com.yourname.pdftoolkit.ui.navigation.Screen.CropPdf.route) },
+                                            "OCR / Extract Text" to { navController.navigate(com.yourname.pdftoolkit.ui.navigation.Screen.Ocr.route) },
+                                            "Sign PDF" to { navController.navigate(com.yourname.pdftoolkit.ui.navigation.Screen.SignPdf.route) }
+                                        )
+                                        chooserActions.forEach { (label, action) ->
+                                            androidx.compose.material3.TextButton(
+                                                onClick = {
+                                                    shareUri.value = null
+                                                    shareName.value = null
+                                                    action()
+                                                },
+                                                modifier = androidx.compose.ui.Modifier.fillMaxWidth()
+                                            ) {
+                                                androidx.compose.material3.Text(
+                                                    text = label,
+                                                    modifier = androidx.compose.ui.Modifier.fillMaxWidth()
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                confirmButton = {},
+                                dismissButton = {
+                                    androidx.compose.material3.TextButton(
+                                        onClick = {
+                                            shareUri.value = null
+                                            shareName.value = null
+                                        }
+                                    ) {
+                                        androidx.compose.material3.Text("Cancel")
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -166,6 +245,8 @@ class MainActivity : AppCompatActivity() {
         pendingPdfName = null
         pendingDocUri = null
         pendingDocName = null
+        pendingShareUri = null
+        pendingShareName = null
 
         // Handle the new intent
         try {
@@ -181,6 +262,8 @@ class MainActivity : AppCompatActivity() {
         docUriState?.value = pendingDocUri
         docNameState?.value = pendingDocName
         isLoadingState?.value = pendingIsLoading
+        shareUriState?.value = pendingShareUri
+        shareNameState?.value = pendingShareName
     }
     
     /**
@@ -227,6 +310,9 @@ class MainActivity : AppCompatActivity() {
             Log.w(TAG, "SecurityException getting MIME type for $originalUri: ${e.message}")
         } catch (e: Exception) {
             Log.w(TAG, "Error getting MIME type for $originalUri: ${e.message}")
+        }
+        if (mimeType.isNullOrBlank()) {
+            mimeType = intent.type
         }
 
         val fileName = getFileName(originalUri) ?: "document.pdf"
@@ -280,11 +366,19 @@ class MainActivity : AppCompatActivity() {
                     Log.e(TAG, "Could not obtain access to URI: $originalUri - file will not be opened")
                 } else {
                     Log.d(TAG, "Successfully copied to cache: $accessibleUri")
-                    pendingPdfUri = accessibleUri
-                    pendingPdfName = fileName.removeSuffix(".pdf").removeSuffix(".PDF")
+                    val cleanBaseName = fileName.removeSuffix(".pdf").removeSuffix(".PDF")
+                    if (intent.action == Intent.ACTION_SEND) {
+                        pendingShareUri = accessibleUri
+                        pendingShareName = cleanBaseName
+                        shareUriState?.value = accessibleUri
+                        shareNameState?.value = cleanBaseName
+                    } else {
+                        pendingPdfUri = accessibleUri
+                        pendingPdfName = cleanBaseName
 
-                    pdfUriState?.value = accessibleUri
-                    pdfNameState?.value = pendingPdfName
+                        pdfUriState?.value = accessibleUri
+                        pdfNameState?.value = pendingPdfName
+                    }
 
                     // Add to recent files for history and later access
                     activityScope.launch(Dispatchers.IO) {

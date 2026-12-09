@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.yourname.pdftoolkit.BuildConfig
 import com.yourname.pdftoolkit.ui.components.LicensesDialog
 import com.yourname.pdftoolkit.util.CacheManager
+import com.yourname.pdftoolkit.util.OutputFolderManager
 import com.yourname.pdftoolkit.util.ThemeManager
 import com.yourname.pdftoolkit.util.ThemeMode
 import com.yourname.pdftoolkit.util.PdfTools
@@ -103,10 +104,14 @@ fun SettingsScreen(
     var showLicensesDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showLanguageScreen by remember { mutableStateOf(false) }
+    var showExportFolderDialog by remember { mutableStateOf(false) }
+    var showCacheLimitDialog by remember { mutableStateOf(false) }
     
     // Settings state
     var compressionQuality by remember { mutableStateOf(SettingsPreferences.getCompressionQuality(context)) }
     var defaultImageFormat by remember { mutableStateOf(SettingsPreferences.getDefaultImageFormat(context)) }
+    var exportSubfolder by remember { mutableStateOf(OutputFolderManager.getExportSubfolderName(context)) }
+    var cacheLimitMb by remember { mutableStateOf(CacheManager.getMaxCacheSizeMb(context)) }
     
     // Theme state
     val currentTheme by ThemeManager.getThemeMode(context).collectAsState(initial = ThemeMode.SYSTEM)
@@ -281,6 +286,24 @@ fun SettingsScreen(
             // Storage Section
             item {
                 SettingsSectionHeader(title = stringResource(R.string.settings_section_storage))
+            }
+
+            item {
+                SettingsItem(
+                    title = "Default Export Folder",
+                    subtitle = "Documents/$exportSubfolder",
+                    icon = Icons.Default.FolderOpen,
+                    onClick = { showExportFolderDialog = true }
+                )
+            }
+
+            item {
+                SettingsItem(
+                    title = "Cache Size Limit",
+                    subtitle = "${cacheLimitMb} MB",
+                    icon = Icons.Default.DataUsage,
+                    onClick = { showCacheLimitDialog = true }
+                )
             }
             
             item {
@@ -491,6 +514,96 @@ fun SettingsScreen(
         )
     }
     
+    // Default Export Folder Dialog
+    if (showExportFolderDialog) {
+        var folderInput by remember(showExportFolderDialog) { mutableStateOf(exportSubfolder) }
+        AlertDialog(
+            onDismissRequest = { showExportFolderDialog = false },
+            icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+            title = { Text("Default Export Folder") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Files are saved inside Documents/<folder>",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = folderInput,
+                        onValueChange = { folderInput = it },
+                        label = { Text("Folder name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    TextButton(
+                        onClick = { folderInput = "PDF Toolkit" },
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Text("Reset to default (PDF Toolkit)")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        OutputFolderManager.setExportSubfolderName(context, folderInput)
+                        exportSubfolder = OutputFolderManager.getExportSubfolderName(context)
+                        showExportFolderDialog = false
+                    }
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportFolderDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    // Cache Size Limit Dialog
+    if (showCacheLimitDialog) {
+        val options = listOf(50L, 100L, 250L, 500L)
+        AlertDialog(
+            onDismissRequest = { showCacheLimitDialog = false },
+            icon = { Icon(Icons.Default.DataUsage, contentDescription = null) },
+            title = { Text("Cache Size Limit") },
+            text = {
+                Column {
+                    options.forEach { limitMb ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    CacheManager.setMaxCacheSizeMb(context, limitMb)
+                                    cacheLimitMb = limitMb
+                                    showCacheLimitDialog = false
+                                }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = cacheLimitMb == limitMb,
+                                onClick = null
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = "$limitMb MB" + if (limitMb == 100L) " (Default)" else "",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCacheLimitDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
     // Image Format Selection Dialog
     if (showImageFormatDialog) {
         AlertDialog(

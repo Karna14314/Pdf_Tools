@@ -56,6 +56,52 @@ fun OrganizeScreen(
     var resultMessage by remember { mutableStateOf("") }
     var useCustomLocation by remember { mutableStateOf(false) }
     var resultUri by remember { mutableStateOf<Uri?>(null) }
+
+    val insertExternalPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { extUri ->
+        val file = selectedFile ?: return@rememberLauncherForActivityResult
+        if (extUri != null) {
+            val insertAfter = selectedPages.maxOrNull() ?: pageCount
+            scope.launch {
+                isProcessing = true
+                progress = 0f
+                val baseName = file.name.removeSuffix(".pdf")
+                val outputResult = withContext(Dispatchers.IO) {
+                    OutputFolderManager.createOutputStream(context, "${baseName}_inserted.pdf")
+                }
+                if (outputResult != null) {
+                    val res = organizer.insertExternalPdf(
+                        context = context,
+                        inputUri = file.uri,
+                        externalUri = extUri,
+                        outputStream = outputResult.outputStream,
+                        insertAfterPage = insertAfter,
+                        onProgress = { progress = it }
+                    )
+                    outputResult.outputStream.close()
+                    res.fold(
+                        onSuccess = { orgRes ->
+                            resultSuccess = true
+                            resultUri = outputResult.outputFile.contentUri
+                            resultMessage = "Inserted PDF pages after page $insertAfter. Total: ${orgRes.resultPageCount} pages."
+                            selectedFile = null
+                            selectedPages = setOf()
+                        },
+                        onFailure = { e ->
+                            resultSuccess = false
+                            resultMessage = e.message ?: "Insert failed"
+                        }
+                    )
+                } else {
+                    resultSuccess = false
+                    resultMessage = "Cannot create output file"
+                }
+                isProcessing = false
+                showResult = true
+            }
+        }
+    }
     
     // File picker launcher
     val pickPdfLauncher = rememberLauncherForActivityResult(
@@ -274,6 +320,74 @@ fun OrganizeScreen(
                                 } else null,
                                 modifier = Modifier.weight(1f)
                             )
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        // Insert Blank / External PDF Pages
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val file = selectedFile ?: return@OutlinedButton
+                                    val insertAfter = selectedPages.maxOrNull() ?: pageCount
+                                    scope.launch {
+                                        isProcessing = true
+                                        progress = 0f
+                                        val baseName = file.name.removeSuffix(".pdf")
+                                        val outputResult = withContext(Dispatchers.IO) {
+                                            OutputFolderManager.createOutputStream(context, "${baseName}_blank.pdf")
+                                        }
+                                        if (outputResult != null) {
+                                            val res = organizer.insertBlankPage(
+                                                context = context,
+                                                inputUri = file.uri,
+                                                outputStream = outputResult.outputStream,
+                                                insertAfterPage = insertAfter,
+                                                onProgress = { progress = it }
+                                            )
+                                            outputResult.outputStream.close()
+                                            res.fold(
+                                                onSuccess = { orgRes ->
+                                                    resultSuccess = true
+                                                    resultUri = outputResult.outputFile.contentUri
+                                                    resultMessage = "Inserted blank page after page $insertAfter. Total: ${orgRes.resultPageCount} pages."
+                                                    selectedFile = null
+                                                    selectedPages = setOf()
+                                                },
+                                                onFailure = { e ->
+                                                    resultSuccess = false
+                                                    resultMessage = e.message ?: "Insert failed"
+                                                }
+                                            )
+                                        } else {
+                                            resultSuccess = false
+                                            resultMessage = "Cannot create output file"
+                                        }
+                                        isProcessing = false
+                                        showResult = true
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Default.NoteAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("+ Blank Page", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    insertExternalPdfLauncher.safeLaunch(arrayOf("application/pdf"), context)
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Default.PostAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("+ Insert PDF", maxLines = 1)
+                            }
                         }
                         
                         Spacer(modifier = Modifier.height(8.dp))

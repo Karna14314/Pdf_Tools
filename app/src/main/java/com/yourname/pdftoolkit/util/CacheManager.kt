@@ -10,7 +10,21 @@ import java.io.File
 object CacheManager {
     
     private const val MAX_CACHE_AGE_MS = 24 * 60 * 60 * 1000L // 24 hours
-    private const val MAX_CACHE_SIZE_MB = 100L // Maximum cache size in MB
+    private const val DEFAULT_MAX_CACHE_SIZE_MB = 100L // Default maximum cache size in MB
+    private const val KEY_MAX_CACHE_SIZE_MB = "max_cache_size_mb"
+
+    fun getMaxCacheSizeMb(context: Context): Long {
+        return context.getSharedPreferences("pdf_toolkit_settings", Context.MODE_PRIVATE)
+            .getLong(KEY_MAX_CACHE_SIZE_MB, DEFAULT_MAX_CACHE_SIZE_MB)
+            .coerceIn(50L, 1024L)
+    }
+
+    fun setMaxCacheSizeMb(context: Context, limitMb: Long) {
+        context.getSharedPreferences("pdf_toolkit_settings", Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_MAX_CACHE_SIZE_MB, limitMb.coerceIn(50L, 1024L))
+            .apply()
+    }
     
     /**
      * Clear all app cache.
@@ -270,7 +284,7 @@ object CacheManager {
      */
     fun shouldCleanCache(context: Context): Boolean {
         val cacheSizeMB = getCacheSize(context) / (1024 * 1024)
-        return cacheSizeMB > MAX_CACHE_SIZE_MB
+        return cacheSizeMB > getMaxCacheSizeMb(context)
     }
     
     /**

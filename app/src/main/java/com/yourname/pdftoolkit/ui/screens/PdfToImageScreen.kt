@@ -64,6 +64,22 @@ fun PdfToImageScreen(
         }
     ) }
     var dpi by remember { mutableStateOf(150f) }
+    var settingsLoaded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        com.yourname.pdftoolkit.util.ToolSettingsStore.loadString(context, "pdf_to_image", "format")?.let { saved ->
+            runCatching { ImageFormat.valueOf(saved) }.getOrNull()?.let { imageFormat = it }
+        }
+        com.yourname.pdftoolkit.util.ToolSettingsStore.loadString(context, "pdf_to_image", "dpi")?.toFloatOrNull()?.let {
+            dpi = it.coerceIn(72f, 300f)
+        }
+        settingsLoaded = true
+    }
+    LaunchedEffect(imageFormat, dpi, settingsLoaded) {
+        if (!settingsLoaded) return@LaunchedEffect
+        com.yourname.pdftoolkit.util.ToolSettingsStore.saveString(context, "pdf_to_image", "format", imageFormat.name)
+        com.yourname.pdftoolkit.util.ToolSettingsStore.saveString(context, "pdf_to_image", "dpi", dpi.toString())
+    }
     var isProcessing by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(0f) }
     var showResult by remember { mutableStateOf(false) }

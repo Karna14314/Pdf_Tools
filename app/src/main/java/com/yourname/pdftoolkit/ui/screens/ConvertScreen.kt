@@ -75,6 +75,26 @@ fun ConvertScreen(
     var pageSize by remember { mutableStateOf(PageSize.A4) }
     var pageOrientation by remember { mutableStateOf(PageOrientation.AUTO) }
     var quality by remember { mutableStateOf(85f) }
+    var settingsLoaded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        com.yourname.pdftoolkit.util.ToolSettingsStore.loadString(context, "convert", "page_size")?.let { saved ->
+            runCatching { PageSize.valueOf(saved) }.getOrNull()?.let { pageSize = it }
+        }
+        com.yourname.pdftoolkit.util.ToolSettingsStore.loadString(context, "convert", "orientation")?.let { saved ->
+            runCatching { PageOrientation.valueOf(saved) }.getOrNull()?.let { pageOrientation = it }
+        }
+        com.yourname.pdftoolkit.util.ToolSettingsStore.loadString(context, "convert", "quality")?.toFloatOrNull()?.let {
+            quality = it.coerceIn(10f, 100f)
+        }
+        settingsLoaded = true
+    }
+    LaunchedEffect(pageSize, pageOrientation, quality, settingsLoaded) {
+        if (!settingsLoaded) return@LaunchedEffect
+        com.yourname.pdftoolkit.util.ToolSettingsStore.saveString(context, "convert", "page_size", pageSize.name)
+        com.yourname.pdftoolkit.util.ToolSettingsStore.saveString(context, "convert", "orientation", pageOrientation.name)
+        com.yourname.pdftoolkit.util.ToolSettingsStore.saveString(context, "convert", "quality", quality.toString())
+    }
     var isProcessing by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(0f) }
     var showResult by remember { mutableStateOf(false) }

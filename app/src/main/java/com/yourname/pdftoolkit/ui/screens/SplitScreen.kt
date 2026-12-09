@@ -80,6 +80,18 @@ fun SplitScreen(
     var selectedFile by remember { mutableStateOf<PdfFileInfo?>(null) }
     var pageCount by remember { mutableStateOf(0) }
     var selectedMode by remember { mutableStateOf(SplitMode.EXTRACT_RANGE) }
+    var settingsLoaded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        com.yourname.pdftoolkit.util.ToolSettingsStore.loadString(context, "split", "mode")?.let { saved ->
+            runCatching { SplitMode.valueOf(saved) }.getOrNull()?.let { selectedMode = it }
+        }
+        settingsLoaded = true
+    }
+    LaunchedEffect(selectedMode, settingsLoaded) {
+        if (!settingsLoaded) return@LaunchedEffect
+        com.yourname.pdftoolkit.util.ToolSettingsStore.saveString(context, "split", "mode", selectedMode.name)
+    }
     var startPage by remember { mutableStateOf("1") }
     var endPage by remember { mutableStateOf("1") }
     var specificPages by remember { mutableStateOf("") }

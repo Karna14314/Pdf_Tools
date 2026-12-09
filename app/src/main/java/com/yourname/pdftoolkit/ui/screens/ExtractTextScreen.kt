@@ -74,6 +74,8 @@ fun ExtractTextScreen(
         }
     }
     
+    var isMarkdownExport by remember { mutableStateOf(false) }
+
     // Save file launcher
     val saveFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain")
@@ -343,16 +345,32 @@ fun ExtractTextScreen(
                             icon = Icons.Default.FolderOpen
                         )
                     } else {
-                        ActionButton(
-                            text = "Extract to Text File",
-                            onClick = {
-                                val baseName = selectedFile!!.name.removeSuffix(".pdf")
-                                saveFileLauncher.safeLaunch("${baseName}.txt", context)
-                            },
-                            enabled = hasExtractableText == true,
-                            isLoading = isProcessing,
-                            icon = Icons.Default.TextFields
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ActionButton(
+                                text = "Extract to Text (.txt)",
+                                onClick = {
+                                    isMarkdownExport = false
+                                    val baseName = selectedFile!!.name.removeSuffix(".pdf")
+                                    saveFileLauncher.safeLaunch("${baseName}.txt", context)
+                                },
+                                enabled = hasExtractableText == true,
+                                isLoading = isProcessing,
+                                icon = Icons.Default.TextFields
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    isMarkdownExport = true
+                                    val baseName = selectedFile!!.name.removeSuffix(".pdf")
+                                    saveFileLauncher.safeLaunch("${baseName}.md", context)
+                                },
+                                enabled = hasExtractableText == true && !isProcessing,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Description, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Export as Markdown (.md)")
+                            }
+                        }
                     }
                 }
             }
