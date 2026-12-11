@@ -84,15 +84,10 @@ jobs:
           ${COMMIT_MSG}
           EOF
           
-          # Update whatsnew for Play Store listing
-          cat > distribution/whatsnew/whatsnew-en-US <<EOF
-          Version ${{ env.APP_VERSION_NAME }} - Dynamic versioning update
-          
-          • Implemented CI/CD dynamic versioning
-          • No more version conflicts in git
-          • Automatic version increments per build
-          • Improved deployment reliability
-          EOF
+          # Use committed distribution/whatsnew/whatsnew-en-US for Play Store listing
+          if [ ! -f distribution/whatsnew/whatsnew-en-US ]; then
+            echo "Version ${{ env.APP_VERSION_NAME }} bug fixes and improvements" > distribution/whatsnew/whatsnew-en-US
+          fi
           
           # Set output for GitHub Release
           echo "release_notes<<EOF" >> $GITHUB_OUTPUT
