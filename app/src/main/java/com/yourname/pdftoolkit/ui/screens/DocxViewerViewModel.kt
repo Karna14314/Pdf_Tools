@@ -113,7 +113,7 @@ sealed class DocxLoadState {
     data class Success(
         val document: DocxDocument,
         val fileName: String,
-        val docxBase64: String? = null  // Base64-encoded file bytes for WebView rendering
+        val docxFilePath: String? = null // Local cached file path streamed into WebView
     ) : DocxLoadState()
     data class Error(val message: String) : DocxLoadState()
 }
@@ -169,7 +169,7 @@ class DocxViewerViewModel : ViewModel() {
                 var fileInputStream: FileInputStream? = null
                 var doc: XWPFDocument? = null
                 var legacyDoc: org.apache.poi.hwpf.HWPFDocument? = null
-                var base64ForWebView: String? = null
+                var docxPathForWebView: String? = null
                 try {
                     val file = File(filePath)
                     if (!file.exists() || !file.isFile) {
@@ -177,14 +177,18 @@ class DocxViewerViewModel : ViewModel() {
                         return@withContext
                     }
 
-                    // Read raw bytes for WebView rendering (DOCX files only),
-                    // byte-identical to the source like Omnisuite
-                    val rawBytes = file.readBytes()
-                    base64ForWebView = if (!filePath.endsWith(".doc", ignoreCase = true)) {
-                        Base64.encodeToString(rawBytes, Base64.NO_WRAP)
-                    } else null
+                    // Detect real file type by first 4 magic bytes (OLE2 D0 CF 11 E0 = legacy .doc)
+                    val header = ByteArray(4)
+                    val headerRead = FileInputStream(file).use { it.read(header) }
+                    val isOle2LegacyDoc = headerRead >= 4 &&
+                        header[0] == 0xD0.toByte() &&
+                        header[1] == 0xCF.toByte() &&
+                        header[2] == 0x11.toByte() &&
+                        header[3] == 0xE0.toByte()
+                    val isLegacyDoc = isOle2LegacyDoc || filePath.endsWith(".doc", ignoreCase = true)
+                    docxPathForWebView = if (!isLegacyDoc) filePath else null
 
-                    if (filePath.endsWith(".doc", ignoreCase = true)) {
+                    if (isLegacyDoc) {
                         fileInputStream = FileInputStream(file)
                         val hwpf = org.apache.poi.hwpf.HWPFDocument(fileInputStream)
                         legacyDoc = hwpf
@@ -196,13 +200,10 @@ class DocxViewerViewModel : ViewModel() {
                         _loadState.value = DocxLoadState.Success(
                             document = parsedDoc,
                             fileName = file.name,
-                            docxBase64 = null  // WebView rendering not supported for legacy .doc
+                            docxFilePath = null  // WebView rendering not supported for legacy .doc
                         )
                     } else {
-                        // Fast path: WebView renders directly from base64. Never open
-                        // XWPFDocument here — its OPC parse stalls on image-heavy
-                        // files and doubles peak memory (rawBytes + POI package).
-                        // Lightweight zip check only, for the empty-document gate.
+                        // Fast path: WebView streams directly from local file via shouldInterceptRequest.
                         val hasContent = try {
                             java.util.zip.ZipFile(file).use { zip ->
                                 val entry = zip.getEntry("word/document.xml")
@@ -229,7 +230,7 @@ class DocxViewerViewModel : ViewModel() {
                                 ) else emptyList()
                             ),
                             fileName = file.name,
-                            docxBase64 = base64ForWebView
+                            docxFilePath = docxPathForWebView
                         )
                     }
 
@@ -245,11 +246,11 @@ class DocxViewerViewModel : ViewModel() {
                     } catch (ex: Throwable) {
                         ex.printStackTrace()
                     }
-                    if (base64ForWebView != null) {
+                    if (docxPathForWebView != null) {
                         _loadState.value = DocxLoadState.Success(
                             document = DocxDocument(emptyList()),
                             fileName = File(filePath).name,
-                            docxBase64 = base64ForWebView
+                            docxFilePath = docxPathForWebView
                         )
                     } else {
                         _loadState.value = DocxLoadState.Error("Apache POI word parser failure: ${t.localizedMessage}")
@@ -804,11 +805,57 @@ class DocxViewerViewModel : ViewModel() {
         }
     }
 
+    fun fallbackToNativePoi() {
+        val path = activeFilePath ?: return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                try {
+                    val file = File(path)
+                    if (!file.exists()) return@withContext
+                    FileInputStream(file).use { fis ->
+                        val doc = XWPFDocument(fis)
+                        activeDocument = doc
+                        val parsed = parseDocument(doc)
+                        _loadState.value = DocxLoadState.Success(
+                            document = parsed,
+                            fileName = file.name,
+                            docxFilePath = null
+                        )
+                    }
+                } catch (_: Throwable) {
+                    // Keep existing state if fallback also fails
+                }
+            }
+        }
+    }
+
+    fun setWebSearchCount(count: Int) {
+        if (_searchQuery.value.isBlank()) {
+            _searchResults.value = emptyList()
+            _currentMatchIndex.value = -1
+            return
+        }
+        if (count <= 0) {
+            _searchResults.value = emptyList()
+            _currentMatchIndex.value = -1
+        } else {
+            _searchResults.value = List(count) { idx ->
+                DocSearchResult(pageIndex = idx, textSnippet = _searchQuery.value)
+            }
+            _currentMatchIndex.value = 0
+        }
+    }
+
     fun setSearchQuery(query: String) {
         _searchQuery.value = query
         if (query.isBlank()) {
             _searchResults.value = emptyList()
             _currentMatchIndex.value = -1
+            return
+        }
+        // WebView handles search & match counting directly for DOCX files
+        val currentSuccess = _loadState.value as? DocxLoadState.Success
+        if (currentSuccess?.docxFilePath != null) {
             return
         }
         viewModelScope.launch {

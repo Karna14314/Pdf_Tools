@@ -73,6 +73,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import android.widget.Toast
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.core.content.FileProvider
@@ -104,6 +110,7 @@ fun DocxViewerScreen(
     val currentMatchIndex by viewModel.currentMatchIndex.collectAsState()
 
     var isPrintLayout by remember { mutableStateOf(true) }
+    var webPageCount by remember { mutableIntStateOf(0) }
     var searchExpanded by remember { mutableStateOf(false) }
     var isExporting by remember { mutableStateOf(false) }
     var isPrinting by remember { mutableStateOf(false) }
@@ -176,7 +183,7 @@ fun DocxViewerScreen(
     // Jump to search match (native legacy list only; WebView handles its own JS nav)
     LaunchedEffect(currentMatchIndex) {
         val current = state
-        if (current is DocxLoadState.Success && current.docxBase64 == null &&
+        if (current is DocxLoadState.Success && current.docxFilePath == null &&
             currentMatchIndex >= 0 && currentMatchIndex < searchResults.size
         ) {
             lazyListState.animateScrollToItem(searchResults[currentMatchIndex].pageIndex)
@@ -302,8 +309,17 @@ fun DocxViewerScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             if (searchExpanded) {
+                val searchFocusRequester = remember { FocusRequester() }
+                val focusManager = LocalFocusManager.current
+                LaunchedEffect(searchExpanded) {
+                    if (searchExpanded) {
+                        searchFocusRequester.requestFocus()
+                    }
+                }
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding(),
                     color = MaterialTheme.colorScheme.surface,
                     tonalElevation = 3.dp
                 ) {
@@ -321,7 +337,18 @@ fun DocxViewerScreen(
                             value = searchQuery,
                             onValueChange = { viewModel.setSearchQuery(it) },
                             placeholder = { Text(stringResource(R.string.doc_search_hint)) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(searchFocusRequester),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    focusManager.clearFocus()
+                                    if (searchResults.isNotEmpty()) {
+                                        viewModel.nextMatch()
+                                    }
+                                }
+                            ),
                             colors = TextFieldDefaults.colors(
                                 focusedContainerColor = Color.Transparent,
                                 unfocusedContainerColor = Color.Transparent,
@@ -493,17 +520,39 @@ fun DocxViewerScreen(
                 }
                 is DocxLoadState.Success -> {
                     val document = currentState.document
-                    if (document.elements.isEmpty() && currentState.docxBase64 == null) {
+                    if (document.elements.isEmpty() && currentState.docxFilePath == null) {
                         EmptyDocumentState()
-                    } else if (currentState.docxBase64 != null) {
+                    } else if (currentState.docxFilePath != null) {
                         // High-fidelity WebView DOCX renderer (Print Layout / Reflow)
-                        DocxWebView(
-                            docxBase64 = currentState.docxBase64,
-                            isPrintLayout = isPrintLayout,
-                            searchQuery = searchQuery,
-                            currentMatchIndex = currentMatchIndex,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            DocxWebView(
+                                docxFilePath = currentState.docxFilePath,
+                                isPrintLayout = isPrintLayout,
+                                searchQuery = searchQuery,
+                                currentMatchIndex = currentMatchIndex,
+                                onSearchMatchCount = { count -> viewModel.setWebSearchCount(count) },
+                                onPageCountChanged = { count -> webPageCount = count },
+                                onRenderError = { viewModel.fallbackToNativePoi() },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (isPrintLayout && webPageCount > 0) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f),
+                                    shape = RoundedCornerShape(16.dp),
+                                    tonalElevation = 4.dp,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(12.dp)
+                                ) {
+                                    Text(
+                                        text = if (webPageCount == 1) "1 page" else "$webPageCount pages",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
                     } else {
                         // Native read-only stream for legacy .doc
                         SelectionContainer {
@@ -1143,41 +1192,35 @@ private class DocxPrintDocumentAdapter(private val context: Context, private val
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
 fun DocxWebView(
-    docxBase64: String,
+    docxFilePath: String,
     isPrintLayout: Boolean,
     searchQuery: String,
     currentMatchIndex: Int,
+    onSearchMatchCount: (Int) -> Unit = {},
+    onPageCountChanged: (Int) -> Unit = {},
+    onRenderError: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var webViewInstance by remember { mutableStateOf<WebView?>(null) }
     var isPageLoaded by remember { mutableStateOf(false) }
+    var lastRenderedPrintLayout by remember { mutableStateOf<Boolean?>(null) }
 
-    fun renderDocument() {
+    fun renderDocument(layoutPrint: Boolean) {
         val wv = webViewInstance ?: return
-        // evaluateJavascript has a ~1MB Binder limit; multi-MB image-doc
-        // base64 would be silently dropped. Chunk it and reassemble in JS.
-        if (docxBase64.length < 500_000) {
-            wv.evaluateJavascript("renderDocxBase64('$docxBase64', $isPrintLayout)", null)
-            return
-        }
-        val sb = StringBuilder("clearDocxChunks();")
-        var i = 0
-        while (i < docxBase64.length) {
-            val end = minOf(i + 128_000, docxBase64.length)
-            sb.append("appendDocxChunk('").append(docxBase64.substring(i, end)).append("');")
-            i = end
-        }
-        sb.append("renderDocxFromChunks($isPrintLayout)")
-        wv.evaluateJavascript(sb.toString(), null)
+        lastRenderedPrintLayout = layoutPrint
+        wv.evaluateJavascript(
+            "renderDocxUrl('https://appassets.androidplatform.net/doc.docx', $layoutPrint)",
+            null
+        )
     }
 
-    // When layout mode changes (Print Layout vs Reflow)
+    // Only re-render when layout mode actually changes after initial load
     LaunchedEffect(isPrintLayout, isPageLoaded) {
-        if (isPageLoaded && webViewInstance != null) {
-            renderDocument()
+        if (isPageLoaded && webViewInstance != null && lastRenderedPrintLayout != isPrintLayout) {
+            renderDocument(isPrintLayout)
         }
     }
 
@@ -1186,29 +1229,30 @@ fun DocxWebView(
         if (isPageLoaded && webViewInstance != null) {
             if (searchQuery.isBlank()) {
                 webViewInstance?.evaluateJavascript("clearHighlights()", null)
+                onSearchMatchCount(0)
             } else {
                 val escaped = searchQuery
                     .replace("\\", "\\\\")
                     .replace("'", "\\'")
                     .replace("\n", " ")
                     .replace("\r", "")
-                webViewInstance?.evaluateJavascript("searchText('$escaped')", null)
+                webViewInstance?.evaluateJavascript("searchText('$escaped')") { result ->
+                    val count = result?.trim()?.toIntOrNull() ?: 0
+                    onSearchMatchCount(count)
+                }
             }
         }
     }
 
     // When match index changes (next / prev match)
-    var lastMatchIndex by remember { mutableIntStateOf(-1) }
     LaunchedEffect(currentMatchIndex, isPageLoaded) {
-        if (isPageLoaded && webViewInstance != null && currentMatchIndex != lastMatchIndex) {
-            if (currentMatchIndex > lastMatchIndex) {
-                webViewInstance?.evaluateJavascript("nextMatch()", null)
-            } else if (currentMatchIndex < lastMatchIndex && currentMatchIndex >= 0) {
-                webViewInstance?.evaluateJavascript("prevMatch()", null)
-            }
-            lastMatchIndex = currentMatchIndex
+        if (isPageLoaded && webViewInstance != null && currentMatchIndex >= 0) {
+            webViewInstance?.evaluateJavascript("goToMatch($currentMatchIndex)", null)
         }
     }
+
+    val currentOnPageCount by rememberUpdatedState(onPageCountChanged)
+    val currentOnRenderError by rememberUpdatedState(onRenderError)
 
     AndroidView(
         factory = { ctx ->
@@ -1234,23 +1278,81 @@ fun DocxWebView(
                 isVerticalScrollBarEnabled = true
                 isHorizontalScrollBarEnabled = true
                 setInitialScale(0)
-                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                setBackgroundColor(android.graphics.Color.parseColor(if (isPrintLayout) "#e8eaed" else "#ffffff"))
+
+                addJavascriptInterface(
+                    object {
+                        @android.webkit.JavascriptInterface
+                        fun onRenderComplete(pageCount: Int) {
+                            post { currentOnPageCount(pageCount) }
+                        }
+
+                        @android.webkit.JavascriptInterface
+                        fun onRenderError(message: String) {
+                            post { currentOnRenderError() }
+                        }
+                    },
+                    "AndroidBridge"
+                )
 
                 webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: android.webkit.WebResourceRequest?
+                    ): android.webkit.WebResourceResponse? {
+                        val url = request?.url ?: return null
+                        if (url.host != "appassets.androidplatform.net") return null
+                        val path = url.path.orEmpty()
+                        return try {
+                            when {
+                                path == "/doc.docx" -> {
+                                    val file = File(docxFilePath)
+                                    if (!file.exists()) null
+                                    else android.webkit.WebResourceResponse(
+                                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                        null,
+                                        java.io.FileInputStream(file)
+                                    )
+                                }
+                                path.startsWith("/assets/") -> {
+                                    val assetPath = path.removePrefix("/assets/")
+                                    val mime = when {
+                                        assetPath.endsWith(".html") -> "text/html"
+                                        assetPath.endsWith(".js") -> "application/javascript"
+                                        assetPath.endsWith(".css") -> "text/css"
+                                        assetPath.endsWith(".ttf") -> "font/ttf"
+                                        else -> "application/octet-stream"
+                                    }
+                                    android.webkit.WebResourceResponse(
+                                        mime,
+                                        "UTF-8",
+                                        ctx.assets.open(assetPath)
+                                    )
+                                }
+                                else -> null
+                            }
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         isPageLoaded = true
                         webViewInstance = this@apply
-                        renderDocument()
+                        if (lastRenderedPrintLayout == null) {
+                            renderDocument(isPrintLayout)
+                        }
                     }
                 }
 
-                loadUrl("file:///android_asset/docx_viewer/viewer.html")
+                loadUrl("https://appassets.androidplatform.net/assets/docx_viewer/viewer.html")
                 webViewInstance = this
             }
         },
         update = { wv ->
             webViewInstance = wv
+            wv.setBackgroundColor(android.graphics.Color.parseColor(if (isPrintLayout) "#e8eaed" else "#ffffff"))
         },
         modifier = modifier
     )

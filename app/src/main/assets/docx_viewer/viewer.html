@@ -52,6 +52,11 @@
             box-shadow: 0 4px 14px rgba(0,0,0,0.18), 0 1px 3px rgba(0,0,0,0.1);
             margin-bottom: 24px;
             border-radius: 2px;
+            content-visibility: auto;
+            contain-intrinsic-size: 794px 1123px;
+        }
+        body.print-layout .docx-wrapper > section.docx.deferred-page {
+            display: none !important;
         }
 
         /* ═══════════════════════════════════════════════
@@ -278,13 +283,70 @@
         function renderDocxBase64(base64Data, breakPages) {
             var run = function() { renderDocxBase64Inner(base64Data, breakPages); };
             try {
-                ensurePrintFonts().then(run, run);
+                var fontTimeout = new Promise(function(resolve) { setTimeout(resolve, 500); });
+                Promise.race([ensurePrintFonts(), fontTimeout]).then(run, run);
             } catch (e) {
                 run();
             }
         }
 
+        function renderDocxUrl(url, breakPages) {
+            try {
+                document.getElementById('loading').style.display = 'flex';
+                document.getElementById('error').style.display = 'none';
+                document.getElementById('container').innerHTML = '';
+                document.body.className = breakPages ? 'print-layout' : 'reflow-layout';
+                fetch(url)
+                    .then(function(resp) {
+                        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                        return resp.arrayBuffer();
+                    })
+                    .then(function(buf) {
+                        var run = function() { renderDocxBuffer(buf, breakPages); };
+                        try {
+                            var fontTimeout = new Promise(function(resolve) { setTimeout(resolve, 500); });
+                            Promise.race([ensurePrintFonts(), fontTimeout]).then(run, run);
+                        } catch (e) {
+                            run();
+                        }
+                    })
+                    .catch(function(err) {
+                        document.getElementById('loading').style.display = 'none';
+                        document.getElementById('error').style.display = 'block';
+                        document.getElementById('error').textContent = 'Load error: ' + err.message;
+                        if (window.AndroidBridge && window.AndroidBridge.onRenderError) {
+                            window.AndroidBridge.onRenderError(err.message || 'Load failed');
+                        }
+                    });
+            } catch (e) {
+                if (window.AndroidBridge && window.AndroidBridge.onRenderError) {
+                    window.AndroidBridge.onRenderError(e.message || 'Load failed');
+                }
+            }
+        }
+
         function renderDocxBase64Inner(base64Data, breakPages) {
+            try {
+                // Decode Base64 to ArrayBuffer
+                var binaryString = atob(base64Data);
+                var len = binaryString.length;
+                var bytes = new Uint8Array(len);
+                for (var i = 0; i < len; i++) {
+                    bytes[i] = binaryString.charCodeAt(i);
+                }
+                renderDocxBuffer(bytes.buffer, breakPages);
+            } catch (e) {
+                document.getElementById('loading').style.display = 'none';
+                document.getElementById('error').style.display = 'block';
+                document.getElementById('error').textContent = 'Error: ' + e.message;
+                console.error('renderDocxBase64 error:', e);
+                if (window.AndroidBridge && window.AndroidBridge.onRenderError) {
+                    window.AndroidBridge.onRenderError(e.message || 'Render error');
+                }
+            }
+        }
+
+        function renderDocxBuffer(arrayBuffer, breakPages) {
             try {
                 __lastBreakPages = !!breakPages;
                 if (__renderTimer) { clearTimeout(__renderTimer); }
@@ -304,17 +366,9 @@
                 // Set body class for layout mode
                 document.body.className = breakPages ? 'print-layout' : 'reflow-layout';
 
-                // Decode Base64 to ArrayBuffer
-                var binaryString = atob(base64Data);
-                var len = binaryString.length;
-                var bytes = new Uint8Array(len);
-                for (var i = 0; i < len; i++) {
-                    bytes[i] = binaryString.charCodeAt(i);
-                }
-
                 var container = document.getElementById('container');
 
-                docx.renderAsync(bytes.buffer, container, null, {
+                docx.renderAsync(arrayBuffer, container, null, {
                     className: "docx",
                     inWrapper: true,
                     hideWrapperOnPrint: true,
@@ -337,6 +391,7 @@
                     document.getElementById('loading').style.display = 'none';
                     clampDocxMedia();
                     paginatePrintLayoutIfNeeded(breakPages);
+                    setupLazyPageLoading(breakPages);
                     waitForImagesThenRepaginate(breakPages);
                     // Update viewport to fit the document width
                     updateViewport(breakPages);
@@ -350,12 +405,18 @@
                     document.getElementById('error').style.display = 'block';
                     document.getElementById('error').textContent = 'Render error: ' + err.message;
                     console.error('docx-preview render error:', err);
+                    if (window.AndroidBridge && window.AndroidBridge.onRenderError) {
+                        window.AndroidBridge.onRenderError(err.message || 'docx-preview failed');
+                    }
                 });
             } catch (e) {
                 document.getElementById('loading').style.display = 'none';
                 document.getElementById('error').style.display = 'block';
                 document.getElementById('error').textContent = 'Error: ' + e.message;
                 console.error('renderDocxBase64 error:', e);
+                if (window.AndroidBridge && window.AndroidBridge.onRenderError) {
+                    window.AndroidBridge.onRenderError(e.message || 'Render error');
+                }
             }
         }
 
@@ -384,7 +445,13 @@
                     done = true;
                     clampDocxMedia();
                     paginatePrintLayoutIfNeeded(breakPages);
+                    if (currentHighlights.length === 0) {
+                        setupLazyPageLoading(breakPages);
+                    }
                     updateViewport(breakPages);
+                    if (window.AndroidBridge && window.AndroidBridge.onRenderComplete) {
+                        window.AndroidBridge.onRenderComplete(getPageCount());
+                    }
                 }
             }
             for (var i = 0; i < imgs.length; i++) {
@@ -414,118 +481,198 @@
         }
 
         /**
-          * Fallback pagination when docx-preview emits ONE section holding all
-          * blocks (single article). Splits top-level nodes into page cards
-          * sized from the document (see setFallbackPageSize).
-          * Skips when the lib already paged (0 or 2+ sections).
+          * Split any section.docx whose rendered content overflows its page height
+          * into multiple page-sized section.docx cards so 1 Word page maps 1:1 to 1 card.
           */
         function paginatePrintLayoutIfNeeded(breakPages) {
             if (!breakPages) return;
             var wrapper = document.querySelector('.docx-wrapper');
             if (!wrapper) return;
-            var sections = wrapper.querySelectorAll(':scope > section.docx');
-            if (sections.length !== 1) return;
-            var single = sections[0];
-            var source = single.querySelector('article') || single;
-            var nodes = Array.prototype.slice.call(source.childNodes).filter(function(n) {
-                if (n.nodeType === 3) return n.textContent.trim().length > 0;
-                if (n.nodeType === 1) {
-                    if (n.tagName === 'SCRIPT' || n.tagName === 'STYLE') return false;
-                    if (n.textContent.trim().length > 0) return true;
-                    if (n.querySelector && n.querySelector('img, table, svg, canvas')) return true;
-                }
-                return false;
-            });
-            if (nodes.length < 2) return;
-            var PAGE_W = __fallbackPage.w, PAGE_H = __fallbackPage.h, PAD = __fallbackPage.pad;
-            var LIMIT = PAGE_H - PAD * 2;
-            if (single.scrollHeight <= PAGE_H && single.offsetHeight <= PAGE_H) return;
+            var sections = Array.prototype.slice.call(wrapper.querySelectorAll(':scope > section.docx'));
+            if (!sections.length) return;
             var container = document.getElementById('container');
+            var hidContainer = false;
             try {
-            container.style.visibility = 'hidden';
-            function newPage() {
-                var s = document.createElement('section');
-                s.className = 'docx';
-                s.style.width = PAGE_W + 'px';
-                s.style.minHeight = PAGE_H + 'px';
-                s.style.padding = PAD + 'px';
-                s.style.overflow = 'hidden';
-                var art = document.createElement('article');
-                art.style.width = '100%';
-                s.appendChild(art);
-                wrapper.appendChild(s);
-                return s;
-            }
-            function isHeading(n) {
-                return n.nodeType === 1 && /^H[1-6]$/.test(n.tagName);
-            }
-            function overflowed() {
-                return art.scrollHeight > LIMIT || page.scrollHeight > PAGE_H;
-            }
-            function splitTallNode(n) {
-                if (n.parentNode) n.parentNode.removeChild(n);
-                var kids = n.tagName === 'TABLE'
-                    ? Array.prototype.slice.call(n.rows)
-                    : Array.prototype.slice.call(n.childNodes).filter(function(c) {
-                        if (c.nodeType === 3) return c.textContent.trim().length > 0;
-                        return c.nodeType === 1;
+                for (var sIdx = 0; sIdx < sections.length; sIdx++) {
+                    var single = sections[sIdx];
+                    var cs = window.getComputedStyle(single);
+                    var rawW = parseFloat(cs.width) || __fallbackPage.w;
+                    var rawH = parseFloat(cs.minHeight) || parseFloat(cs.height) || __fallbackPage.h;
+                    var padTop = parseFloat(cs.paddingTop);
+                    var padRight = parseFloat(cs.paddingRight);
+                    var padBottom = parseFloat(cs.paddingBottom);
+                    var padLeft = parseFloat(cs.paddingLeft);
+                    if (isNaN(padTop)) padTop = __fallbackPage.pad;
+                    if (isNaN(padRight)) padRight = __fallbackPage.pad;
+                    if (isNaN(padBottom)) padBottom = __fallbackPage.pad;
+                    if (isNaN(padLeft)) padLeft = __fallbackPage.pad;
+                    var isBorderBox = cs.boxSizing === 'border-box';
+                    var PAGE_W = isBorderBox ? rawW : (rawW + padLeft + padRight);
+                    var PAGE_H = isBorderBox ? rawH : (rawH + padTop + padBottom);
+                    if (single.scrollHeight <= PAGE_H + 12 && single.offsetHeight <= PAGE_H + 12) {
+                        continue;
+                    }
+                    var source = single.querySelector(':scope > article') || single;
+                    var headerEl = single.querySelector(':scope > header');
+                    var footerEl = single.querySelector(':scope > footer');
+                    var headerH = headerEl ? headerEl.offsetHeight : 0;
+                    var footerH = footerEl ? footerEl.offsetHeight : 0;
+                    var nodes = Array.prototype.slice.call(source.childNodes).filter(function(n) {
+                        if (n.nodeType === 3) return n.textContent.trim().length > 0;
+                        if (n.nodeType === 1) {
+                            if (n.tagName === 'SCRIPT' || n.tagName === 'STYLE' || n.tagName === 'HEADER' || n.tagName === 'FOOTER') return false;
+                            if (n.textContent.trim().length > 0) return true;
+                            if (n.querySelector && n.querySelector('img, table, svg, canvas')) return true;
+                        }
+                        return false;
                     });
-                if (kids.length < 2) { art.appendChild(n); return; }
-                var holder = n.cloneNode(false);
-                art.appendChild(holder);
-                for (var k = 0; k < kids.length; k++) {
-                    holder.appendChild(kids[k]);
-                    if (overflowed() && holder.childNodes.length > 1) {
-                        holder.removeChild(kids[k]);
-                        page = newPage();
-                        art = page.firstChild;
-                        holder = n.cloneNode(false);
+                    if (nodes.length < 2) continue;
+                    var LIMIT = PAGE_H - padTop - padBottom - headerH - footerH;
+                    if (LIMIT < 200) LIMIT = Math.max(200, PAGE_H - padTop - padBottom);
+                    if (!hidContainer) {
+                        container.style.visibility = 'hidden';
+                        hidContainer = true;
+                    }
+                    var anchor = single.nextSibling;
+                    var createdPages = [];
+                    function newPage() {
+                        var s = document.createElement('section');
+                        s.className = single.className || 'docx';
+                        s.style.boxSizing = 'border-box';
+                        s.style.width = PAGE_W + 'px';
+                        s.style.minHeight = PAGE_H + 'px';
+                        s.style.padding = padTop + 'px ' + padRight + 'px ' + padBottom + 'px ' + padLeft + 'px';
+                        s.style.overflow = 'hidden';
+                        if (headerEl) s.appendChild(headerEl.cloneNode(true));
+                        var art = document.createElement('article');
+                        art.style.width = '100%';
+                        s.appendChild(art);
+                        if (footerEl) s.appendChild(footerEl.cloneNode(true));
+                        wrapper.insertBefore(s, anchor);
+                        createdPages.push(s);
+                        return s;
+                    }
+                    function isHeading(n) {
+                        return n.nodeType === 1 && /^H[1-6]$/.test(n.tagName);
+                    }
+                    function overflowed() {
+                        return art.scrollHeight > LIMIT;
+                    }
+                    function splitTallNode(n) {
+                        if (n.parentNode) n.parentNode.removeChild(n);
+                        var kids = n.tagName === 'TABLE'
+                            ? Array.prototype.slice.call(n.rows)
+                            : Array.prototype.slice.call(n.childNodes).filter(function(c) {
+                                if (c.nodeType === 3) return c.textContent.trim().length > 0;
+                                return c.nodeType === 1;
+                            });
+                        if (kids.length < 2) { art.appendChild(n); return; }
+                        var holder = n.cloneNode(false);
                         art.appendChild(holder);
-                        holder.appendChild(kids[k]);
+                        for (var k = 0; k < kids.length; k++) {
+                            holder.appendChild(kids[k]);
+                            if (overflowed() && holder.childNodes.length > 1) {
+                                holder.removeChild(kids[k]);
+                                page = newPage();
+                                art = page.querySelector(':scope > article');
+                                holder = n.cloneNode(false);
+                                art.appendChild(holder);
+                                holder.appendChild(kids[k]);
+                            }
+                        }
                     }
-                }
-            }
-            function placeOnFreshPage(items) {
-                page = newPage();
-                art = page.firstChild;
-                for (var q = 0; q < items.length; q++) art.appendChild(items[q]);
-            }
-            single.remove();
-            var page = newPage();
-            var art = page.firstChild;
-            for (var idx = 0; idx < nodes.length; idx++) {
-                var n = nodes[idx];
-                var group = [n];
-                if (isHeading(n) && idx + 1 < nodes.length) { group.push(nodes[idx + 1]); idx++; }
-                for (var g = 0; g < group.length; g++) art.appendChild(group[g]);
-                if (!overflowed()) continue;
-                var isLast = idx >= nodes.length - 1;
-                if (isLast && art.childNodes.length > group.length &&
-                    art.scrollHeight - LIMIT < LIMIT * 0.2) {
-                    continue;
-                }
-                for (var g = group.length - 1; g >= 0; g--) art.removeChild(group[g]);
-                if (art.childNodes.length > 0) {
-                    placeOnFreshPage(group);
-                    if (overflowed()) {
+                    function placeOnFreshPage(items) {
+                        page = newPage();
+                        art = page.querySelector(':scope > article');
+                        for (var q = 0; q < items.length; q++) art.appendChild(items[q]);
+                    }
+                    single.remove();
+                    var page = newPage();
+                    var art = page.querySelector(':scope > article');
+                    for (var idx = 0; idx < nodes.length; idx++) {
+                        var n = nodes[idx];
+                        var group = [n];
+                        if (isHeading(n) && idx + 1 < nodes.length) { group.push(nodes[idx + 1]); idx++; }
+                        for (var g = 0; g < group.length; g++) art.appendChild(group[g]);
+                        if (!overflowed()) continue;
                         for (var g = group.length - 1; g >= 0; g--) art.removeChild(group[g]);
-                        for (var g = 0; g < group.length; g++) splitTallNode(group[g]);
+                        if (art.childNodes.length > 0) {
+                            placeOnFreshPage(group);
+                            if (overflowed()) {
+                                for (var g = group.length - 1; g >= 0; g--) art.removeChild(group[g]);
+                                for (var g = 0; g < group.length; g++) splitTallNode(group[g]);
+                            }
+                        } else {
+                            for (var g = 0; g < group.length; g++) splitTallNode(group[g]);
+                        }
                     }
-                } else {
-                    for (var g = 0; g < group.length; g++) splitTallNode(group[g]);
+                    if (createdPages.length > 1) {
+                        var last = createdPages[createdPages.length - 1];
+                        var lastArt = last.querySelector(':scope > article');
+                        var txt = ((lastArt ? lastArt.textContent : last.textContent) || '').trim();
+                        if (txt.length === 0 && !(lastArt || last).querySelector('img, table, svg, canvas')) {
+                            last.remove();
+                        }
+                    }
                 }
-            }
-            var tail = wrapper.querySelectorAll(':scope > section.docx');
-            if (tail.length > 1) {
-                var last = tail[tail.length - 1];
-                var txt = (last.textContent || '').trim();
-                if (txt.length === 0 && !last.querySelector('img, table, svg, canvas')) {
-                    last.remove();
-                }
-            }
-            } catch (e) { /* keep single-section render rather than break the view */ }
-            container.style.visibility = '';
+            } catch (e) { /* keep existing render rather than break the view */ }
+            if (hidContainer) container.style.visibility = '';
         }
+
+        var __lazyBatchSize = 8;
+        var __lazyVisibleCount = 0;
+
+        function setupLazyPageLoading(breakPages) {
+            var sections = document.querySelectorAll('.docx-wrapper > section.docx');
+            if (!breakPages || sections.length <= __lazyBatchSize) {
+                for (var i = 0; i < sections.length; i++) {
+                    sections[i].classList.remove('deferred-page');
+                }
+                __lazyVisibleCount = sections.length;
+                return;
+            }
+            __lazyVisibleCount = __lazyBatchSize;
+            for (var i = 0; i < sections.length; i++) {
+                if (i < __lazyVisibleCount) {
+                    sections[i].classList.remove('deferred-page');
+                } else {
+                    sections[i].classList.add('deferred-page');
+                }
+            }
+        }
+
+        function revealNextPageBatch(count) {
+            var sections = document.querySelectorAll('.docx-wrapper > section.docx');
+            if (__lazyVisibleCount >= sections.length) return false;
+            var nextEnd = Math.min(sections.length, __lazyVisibleCount + (count || __lazyBatchSize));
+            for (var i = __lazyVisibleCount; i < nextEnd; i++) {
+                sections[i].classList.remove('deferred-page');
+            }
+            __lazyVisibleCount = nextEnd;
+            return true;
+        }
+
+        function revealAllPages() {
+            var sections = document.querySelectorAll('.docx-wrapper > section.docx');
+            for (var i = 0; i < sections.length; i++) {
+                sections[i].classList.remove('deferred-page');
+            }
+            __lazyVisibleCount = sections.length;
+        }
+
+        window.addEventListener('scroll', function() {
+            if (document.body.className !== 'print-layout') return;
+            var guard = 0;
+            while (guard < 50) {
+                var docHeight = Math.max(document.body.scrollHeight, document.documentElement.scrollHeight);
+                if (window.scrollY + window.innerHeight >= docHeight - (window.innerHeight * 2.0)) {
+                    if (!revealNextPageBatch(__lazyBatchSize)) break;
+                } else {
+                    break;
+                }
+                guard++;
+            }
+        }, { passive: true });
 
         window.addEventListener('load', function() {
             if (document.body.className === 'print-layout' && __lastBreakPages) {
@@ -549,6 +696,7 @@
           * Returns a JSON array of {top, width, height} in CSS pixels.
           */
         function prepareForCapture() {
+            revealAllPages();
             var loading = document.getElementById('loading');
             if (loading) loading.style.display = 'none';
             var err = document.getElementById('error');
@@ -576,19 +724,50 @@
             return JSON.stringify(out);
         }
 
+        function scrollToHighlightEl(el) {
+            if (!el) return;
+            try {
+                var rect = el.getBoundingClientRect();
+                var targetTop = Math.max(0, rect.top + window.scrollY - (window.innerHeight * 0.35));
+                var targetLeft = Math.max(0, rect.left + window.scrollX - (window.innerWidth * 0.25));
+                window.scrollTo({ top: targetTop, left: targetLeft, behavior: 'smooth' });
+            } catch (e) {}
+            try {
+                el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+            } catch (e) {}
+        }
+
         /**
-         * Search for text and highlight all matches.
+         * Search for text and highlight all matches (skipping style/script nodes).
+         * Supports both direct text-node matches and cross-span split runs.
          * Returns the total number of matches found.
          */
         function searchText(query) {
             clearHighlights();
             if (!query || query.trim() === '') return 0;
+            revealAllPages();
 
             var container = document.getElementById('container');
+            var lowerQuery = query.toLowerCase();
+            var matchCount = 0;
+
             var treeWalker = document.createTreeWalker(
                 container,
                 NodeFilter.SHOW_TEXT,
-                null,
+                {
+                    acceptNode: function(n) {
+                        var p = n.parentNode;
+                        if (!p) return NodeFilter.FILTER_REJECT;
+                        var tag = p.nodeName;
+                        if (tag === 'STYLE' || tag === 'SCRIPT' || tag === 'NOSCRIPT') {
+                            return NodeFilter.FILTER_REJECT;
+                        }
+                        if (!n.textContent || n.textContent.length === 0) {
+                            return NodeFilter.FILTER_SKIP;
+                        }
+                        return NodeFilter.FILTER_ACCEPT;
+                    }
+                },
                 false
             );
 
@@ -596,9 +775,6 @@
             while (treeWalker.nextNode()) {
                 textNodes.push(treeWalker.currentNode);
             }
-
-            var matchCount = 0;
-            var lowerQuery = query.toLowerCase();
 
             for (var i = 0; i < textNodes.length; i++) {
                 var node = textNodes[i];
@@ -635,37 +811,95 @@
                 }
             }
 
+            // Fallback: if words are split across adjacent <span> runs inside a paragraph/cell,
+            // wrap the cross-node range when single-node search found nothing.
+            if (currentHighlights.length === 0) {
+                var blocks = container.querySelectorAll('p, h1, h2, h3, h4, h5, h6, td, th, li');
+                for (var b = 0; b < blocks.length; b++) {
+                    var block = blocks[b];
+                    var blockText = block.textContent || '';
+                    if (blockText.toLowerCase().indexOf(lowerQuery) === -1) continue;
+                    // Collect text nodes + offsets in this block
+                    var bw = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, null, false);
+                    var parts = [];
+                    var totalStr = '';
+                    while (bw.nextNode()) {
+                        var tn = bw.currentNode;
+                        if (tn.parentNode && (tn.parentNode.nodeName === 'STYLE' || tn.parentNode.nodeName === 'SCRIPT')) continue;
+                        parts.push({ node: tn, start: totalStr.length, end: totalStr.length + tn.textContent.length });
+                        totalStr += tn.textContent;
+                    }
+                    var lowerTotal = totalStr.toLowerCase();
+                    var searchFrom = 0;
+                    while (true) {
+                        var pos = lowerTotal.indexOf(lowerQuery, searchFrom);
+                        if (pos === -1) break;
+                        var endPos = pos + query.length;
+                        for (var pIdx = 0; pIdx < parts.length; pIdx++) {
+                            var pt = parts[pIdx];
+                            if (pt.end <= pos || pt.start >= endPos) continue;
+                            var sOff = Math.max(0, pos - pt.start);
+                            var eOff = Math.min(pt.node.textContent.length, endPos - pt.start);
+                            var seg = pt.node.textContent;
+                            var pre = seg.substring(0, sOff);
+                            var mid = seg.substring(sOff, eOff);
+                            var post = seg.substring(eOff);
+                            var par = pt.node.parentNode;
+                            if (par) {
+                                if (pre) par.insertBefore(document.createTextNode(pre), pt.node);
+                                var sp = document.createElement('span');
+                                sp.className = 'search-highlight';
+                                sp.setAttribute('data-match-index', matchCount);
+                                sp.textContent = mid;
+                                par.insertBefore(sp, pt.node);
+                                currentHighlights.push(sp);
+                                if (post) {
+                                    pt.node.textContent = post;
+                                    pt.start += sOff + mid.length;
+                                } else {
+                                    par.removeChild(pt.node);
+                                    pt.end = pt.start;
+                                }
+                            }
+                        }
+                        matchCount++;
+                        searchFrom = endPos;
+                    }
+                }
+            }
+
             if (currentHighlights.length > 0) {
                 currentHighlightIndex = 0;
                 currentHighlights[0].className = 'search-highlight-active';
-                currentHighlights[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
+                scrollToHighlightEl(currentHighlights[0]);
             }
 
-            return matchCount;
+            return currentHighlights.length;
+        }
+
+        function goToMatch(index) {
+            if (currentHighlights.length === 0) return -1;
+            if (currentHighlightIndex >= 0 && currentHighlightIndex < currentHighlights.length) {
+                currentHighlights[currentHighlightIndex].className = 'search-highlight';
+            }
+            currentHighlightIndex = ((index % currentHighlights.length) + currentHighlights.length) % currentHighlights.length;
+            currentHighlights[currentHighlightIndex].className = 'search-highlight-active';
+            scrollToHighlightEl(currentHighlights[currentHighlightIndex]);
+            return currentHighlightIndex;
         }
 
         /**
          * Navigate to the next search match.
          */
         function nextMatch() {
-            if (currentHighlights.length === 0) return -1;
-            currentHighlights[currentHighlightIndex].className = 'search-highlight';
-            currentHighlightIndex = (currentHighlightIndex + 1) % currentHighlights.length;
-            currentHighlights[currentHighlightIndex].className = 'search-highlight-active';
-            currentHighlights[currentHighlightIndex].scrollIntoView({ behavior: 'smooth', block: 'center' });
-            return currentHighlightIndex;
+            return goToMatch(currentHighlightIndex + 1);
         }
 
         /**
          * Navigate to the previous search match.
          */
         function prevMatch() {
-            if (currentHighlights.length === 0) return -1;
-            currentHighlights[currentHighlightIndex].className = 'search-highlight';
-            currentHighlightIndex = (currentHighlightIndex - 1 + currentHighlights.length) % currentHighlights.length;
-            currentHighlights[currentHighlightIndex].className = 'search-highlight-active';
-            currentHighlights[currentHighlightIndex].scrollIntoView({ behavior: 'smooth', block: 'center' });
-            return currentHighlightIndex;
+            return goToMatch(currentHighlightIndex - 1);
         }
 
         /**
