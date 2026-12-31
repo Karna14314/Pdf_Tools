@@ -3,12 +3,12 @@ package com.yourname.pdftoolkit.domain.operations
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.net.Uri
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
-import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
@@ -135,13 +135,29 @@ class PdfWatermarker {
                 else -> null
             }
             
+            // Prepare the text once so that all pages share it.
+            // Keep the text color opaque because addTextWatermark applies config.opacity once
+            // via PDExtendedGraphicsState for both Helvetica and embedded vector forms.
+            val watermarkText: PdfText? = when (val type = config.type) {
+                is WatermarkType.Text -> PdfText(
+                    document,
+                    type.content,
+                    type.fontSize,
+                    Color.rgb(128, 128, 128), // Gray color
+                    bold = true
+                )
+                else -> null
+            }
+            
             // Apply watermark to each page
             pagesToProcess.forEachIndexed { index, pageIndex ->
                 val page = document.getPage(pageIndex)
                 
                 when (config.type) {
                     is WatermarkType.Text -> {
-                        addTextWatermark(document, page, config.type, config.position, config.opacity)
+                        watermarkText?.let {
+                            addTextWatermark(document, page, it, config.type, config.position, config.opacity)
+                        }
                     }
                     is WatermarkType.Image -> {
                         watermarkBitmap?.let {
@@ -196,6 +212,7 @@ class PdfWatermarker {
     private fun addTextWatermark(
         document: PDDocument,
         page: PDPage,
+        text: PdfText,
         textConfig: WatermarkType.Text,
         position: WatermarkPosition,
         opacity: Float
@@ -219,33 +236,23 @@ class PdfWatermarker {
             graphicsState.strokingAlphaConstant = opacity
             contentStream.setGraphicsStateParameters(graphicsState)
             
-            // Set font
-            val font = PDType1Font.HELVETICA_BOLD
-            contentStream.setFont(font, textConfig.fontSize)
-            contentStream.setNonStrokingColor(128, 128, 128) // Gray color
-            
             // Calculate text dimensions
-            val textWidth = font.getStringWidth(textConfig.content) / 1000 * textConfig.fontSize
-            val textHeight = textConfig.fontSize
+            val textWidth = text.width
+            val textHeight = text.height
             
             if (position == WatermarkPosition.TILED) {
                 // Tiled watermark
-                addTiledTextWatermark(contentStream, textConfig, font, pageWidth, pageHeight)
+                addTiledTextWatermark(contentStream, text, textConfig, pageWidth, pageHeight)
             } else {
                 // Single position watermark
                 val (x, y) = calculatePosition(position, pageWidth, pageHeight, textWidth, textHeight)
-                
-                contentStream.beginText()
                 
                 // Apply rotation
                 val radians = Math.toRadians(textConfig.rotation.toDouble())
                 val rotationMatrix = Matrix()
                 rotationMatrix.translate(x, y)
                 rotationMatrix.rotate(radians)
-                contentStream.setTextMatrix(rotationMatrix)
-                
-                contentStream.showText(textConfig.content)
-                contentStream.endText()
+                text.draw(contentStream, rotationMatrix)
             }
         } finally {
             contentStream.close()
@@ -257,28 +264,25 @@ class PdfWatermarker {
      */
     private fun addTiledTextWatermark(
         contentStream: PDPageContentStream,
+        text: PdfText,
         textConfig: WatermarkType.Text,
-        font: PDType1Font,
         pageWidth: Float,
         pageHeight: Float
     ) {
-        val textWidth = font.getStringWidth(textConfig.content) / 1000 * textConfig.fontSize
-        val spacing = textWidth * 1.5f
-        val verticalSpacing = textConfig.fontSize * 3
+        if (text.width <= 0f) return // Only invisible characters, the loop below would never end
+        
+        val spacing = text.width * 1.5f
+        val verticalSpacing = maxOf(textConfig.fontSize * 3, text.height * 1.5f)
         
         var y = 0f
         while (y < pageHeight + verticalSpacing) {
             var x = 0f
             while (x < pageWidth + spacing) {
-                contentStream.beginText()
-                
                 val radians = Math.toRadians(textConfig.rotation.toDouble())
                 val rotationMatrix = Matrix()
                 rotationMatrix.translate(x, y)
                 rotationMatrix.rotate(radians)
-                contentStream.setTextMatrix(rotationMatrix)
-                contentStream.showText(textConfig.content)
-                contentStream.endText()
+                text.draw(contentStream, rotationMatrix)
                 
                 x += spacing
             }

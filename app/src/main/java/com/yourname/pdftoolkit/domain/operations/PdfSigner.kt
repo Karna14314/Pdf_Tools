@@ -156,12 +156,13 @@ class PdfSigner(private val context: Context) {
             
             progressCallback(40)
 
+            val signatureExtras = createSignatureExtras(document, extras)
             pagesToSign.forEachIndexed { idx, pageIdx ->
                 val page = document.getPage(pageIdx)
                 val pagePlacement = placement.copy(pageIndex = pageIdx)
                 addSignatureToPage(document, page, signatureBitmap, pagePlacement)
-                if (extras.addDate || extras.addName || extras.addInitials) {
-                    addSignatureExtras(document, page, pagePlacement, extras)
+                if (signatureExtras != null) {
+                    addSignatureExtras(document, page, pagePlacement, signatureExtras)
                 }
                 progressCallback(40 + ((idx + 1) * 40 / pagesToSign.size))
             }
@@ -264,12 +265,13 @@ class PdfSigner(private val context: Context) {
 
             progressCallback(60)
 
+            val signatureExtras = createSignatureExtras(document, extras)
             pagesToSign.forEach { pageIdx ->
                 val page = document.getPage(pageIdx)
                 val pagePlacement = placement.copy(pageIndex = pageIdx)
                 addSignatureToPage(document, page, scaledBitmap, pagePlacement)
-                if (extras.addDate || extras.addName || extras.addInitials) {
-                    addSignatureExtras(document, page, pagePlacement, extras)
+                if (signatureExtras != null) {
+                    addSignatureExtras(document, page, pagePlacement, signatureExtras)
                 }
             }
             
@@ -471,13 +473,36 @@ class PdfSigner(private val context: Context) {
     }
     
     /**
-     * Add signature extras (date, name, initials) below the signature.
+     * Prepare the signature extras (name, date, initials) once so that all pages share them
+     * and non-Latin glyphs only embed a single font subset.
+     */
+    private fun createSignatureExtras(document: PDDocument, extras: SignatureExtras): PdfText? {
+        val lines = mutableListOf<String>()
+        
+        if (extras.addName && extras.name.isNotBlank()) {
+            lines.addAll(PdfText.splitLines(extras.name))
+        }
+        
+        if (extras.addDate) {
+            val dateFormat = SimpleDateFormat(extras.dateFormat, Locale.getDefault())
+            lines.add("Date: ${dateFormat.format(Date())}")
+        }
+        
+        if (extras.addInitials && extras.initials.isNotBlank()) {
+            lines.addAll(PdfText.splitLines("Initials: ${extras.initials}"))
+        }
+        
+        return if (lines.isEmpty()) null else PdfText(document, lines, 10f, Color.BLACK, lineHeight = 12f)
+    }
+    
+    /**
+     * Add signature extras (name, date, initials) below the signature.
      */
     private fun addSignatureExtras(
         document: PDDocument,
         page: PDPage,
         placement: SignaturePlacement,
-        extras: SignatureExtras
+        extras: PdfText
     ) {
         val contentStream = PDPageContentStream(
             document,
@@ -488,42 +513,7 @@ class PdfSigner(private val context: Context) {
         )
         
         try {
-            val font = com.tom_roush.pdfbox.pdmodel.font.PDType1Font.HELVETICA
-            val fontSize = 10f
-            var yOffset = placement.y - 15f
-            
-            contentStream.setFont(font, fontSize)
-            contentStream.setNonStrokingColor(0, 0, 0) // Black
-            
-            // Add name
-            if (extras.addName && extras.name.isNotBlank()) {
-                contentStream.beginText()
-                contentStream.newLineAtOffset(placement.x, yOffset)
-                contentStream.showText(extras.name)
-                contentStream.endText()
-                yOffset -= 12f
-            }
-            
-            // Add date
-            if (extras.addDate) {
-                val dateFormat = SimpleDateFormat(extras.dateFormat, Locale.getDefault())
-                val dateString = "Date: ${dateFormat.format(Date())}"
-                
-                contentStream.beginText()
-                contentStream.newLineAtOffset(placement.x, yOffset)
-                contentStream.showText(dateString)
-                contentStream.endText()
-                yOffset -= 12f
-            }
-            
-            // Add initials
-            if (extras.addInitials && extras.initials.isNotBlank()) {
-                contentStream.beginText()
-                contentStream.newLineAtOffset(placement.x, yOffset)
-                contentStream.showText("Initials: ${extras.initials}")
-                contentStream.endText()
-            }
-            
+            extras.draw(contentStream, placement.x, placement.y - 15f)
         } finally {
             contentStream.close()
         }

@@ -919,7 +919,13 @@ fun PdfViewerScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 32.dp)
-                    .navigationBarsPadding()
+                    .then(
+                        if (shouldApplyNavBarPaddingToPageIndicator(toolState is PdfTool.Edit, showControls)) {
+                            Modifier.navigationBarsPadding()
+                        } else {
+                            Modifier
+                        }
+                    )
             ) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
@@ -1298,8 +1304,58 @@ fun PdfViewerScreen(
     }
 }
 
+internal fun shouldApplyNavBarPaddingToPageIndicator(
+    isEditMode: Boolean,
+    showControls: Boolean
+): Boolean = !(isEditMode && showControls)
+
+/**
+ * Computes the next vertical translation when panning a zoomed vertical LazyColumn.
+ *
+ * Horizontal pan applies screen-space pixels directly to `translationX`. Because the
+ * LazyColumn sits inside the scaled `graphicsLayer`, vertical scroll deltas passed to
+ * `dispatchRawDelta` are multiplied by [scale] on screen, so they must be divided by
+ * [scale] to achieve 1:1 H/V pan parity (#141). Unwinds negative edge `offsetY` before
+ * scrolling back up and skips dispatching when a child already consumed the drag (e.g.
+ * during the first frame of pinching from 1x).
+ */
+internal fun computeZoomedVerticalPan(
+    panY: Float,
+    scale: Float,
+    currentOffsetY: Float,
+    containerHeight: Float,
+    alreadyConsumedByChild: Boolean,
+    dispatchScrollDelta: (Float) -> Float
+): Float {
+    if (scale <= 1f || !scale.isFinite()) return 0f
+    val minOffsetY = -(containerHeight * (scale - 1f)).coerceAtLeast(0f)
+    if (alreadyConsumedByChild || panY == 0f) {
+        return currentOffsetY.coerceIn(minOffsetY, 0f)
+    }
+
+    var remainingPanY = panY
+    var newOffsetY = currentOffsetY.coerceIn(minOffsetY, 0f)
+
+    if (remainingPanY > 0f && newOffsetY < 0f) {
+        val unwind = minOf(remainingPanY, -newOffsetY)
+        newOffsetY += unwind
+        remainingPanY -= unwind
+    }
+
+    if (kotlin.math.abs(remainingPanY) > 0.001f) {
+        val desiredDelta = -remainingPanY / scale
+        val consumed = dispatchScrollDelta(desiredDelta)
+        val unconsumed = desiredDelta - consumed
+        if (kotlin.math.abs(unconsumed) > 0.01f) {
+            newOffsetY = (newOffsetY - unconsumed * scale).coerceIn(minOffsetY, 0f)
+        }
+    }
+
+    return newOffsetY.coerceIn(minOffsetY, 0f)
+}
+
 @Composable
-private fun AnnotationToolbar(
+internal fun AnnotationToolbar(
     selectedTool: AnnotationTool,
     selectedColor: Color,
     onToolSelected: (AnnotationTool) -> Unit,
@@ -1319,6 +1375,8 @@ private fun AnnotationToolbar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .testTag("AnnotationToolbarRow")
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1795,29 +1853,25 @@ private fun PdfPagesContent(
                                 if (newScale > 1f) {
                                     val newOffsetX = (currentOffsetX + panChange.x)
                                         .coerceIn(-maxOffsetX, maxOffsetX)
+                                    val containerHeight = currentContainerSize.height.toFloat()
                                     if (currentReadingMode == PdfReadingMode.VERTICAL) {
-                                        val containerHeight = currentContainerSize.height.toFloat()
-                                        val minOffsetY = -(containerHeight * (newScale - 1f)).coerceAtLeast(0f)
-                                        var newOffsetY = currentOffsetY
-                                        if (panChange.y != 0f) {
-                                            val desiredDelta = -panChange.y / newScale
-                                            val consumed = listState.dispatchRawDelta(desiredDelta)
-                                            val unconsumed = desiredDelta - consumed
-                                            if (kotlin.math.abs(unconsumed) > 0.01f) {
-                                                // Compensate remaining edge pan 1:1 in screen space (e.g. 1-page PDFs)
-                                                newOffsetY = (newOffsetY - unconsumed * newScale)
-                                                    .coerceIn(minOffsetY, 0f)
-                                            }
-                                        }
+                                        val alreadyConsumed = event.changes.any { it.isConsumed }
+                                        val newOffsetY = computeZoomedVerticalPan(
+                                            panY = panChange.y,
+                                            scale = newScale,
+                                            currentOffsetY = currentOffsetY,
+                                            containerHeight = containerHeight,
+                                            alreadyConsumedByChild = alreadyConsumed,
+                                            dispatchScrollDelta = { delta -> listState.dispatchRawDelta(delta) }
+                                        )
                                         currentOnOffsetChange(newOffsetX, newOffsetY)
                                     } else {
-                                        val containerHeight = currentContainerSize.height.toFloat()
                                         val minOffsetY = -(containerHeight * (newScale - 1f)).coerceAtLeast(0f)
                                         val newOffsetY = (currentOffsetY + panChange.y)
                                             .coerceIn(minOffsetY, 0f)
                                         currentOnOffsetChange(newOffsetX, newOffsetY)
                                     }
-                                } else {
+                                } else if (currentOffsetX != 0f || currentOffsetY != 0f) {
                                     currentOnOffsetChange(0f, 0f)
                                 }
                             } while (event.changes.any { it.pressed })

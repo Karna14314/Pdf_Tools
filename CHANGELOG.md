@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.3.230] - 2026-12-31
+
+### Added
+- Non-Latin text rendering support (PR #166 by @Claniel): watermarks, signature extras (name, localized date, initials), and viewer text annotations now fall back to Android device fonts embedded as selectable vector Form XObjects when Helvetica cannot encode characters (Cyrillic, Turkish, Greek, CJK, Hindi, Telugu, Arabic).
+- Expanded JVM and instrumented test coverage (`PdfTextTest`, `NonLatinTextTest`, `PdfViewerBottomBarInsetsTest`, `PdfViewerPanMathTest`, `CameraPreviewConfigTest`, `NavigationTransitionsTest`).
+
+### Fixed
+- Fixed double-applied watermark opacity on non-Latin text by passing opaque gray to `PdfText` so `PDExtendedGraphicsState` opacity applies once, matching Latin watermarks (#166 follow-up).
+- Fixed per-line embedded font duplication for multi-line non-Latin text overlays and signature extras by rendering each block in a single vector Form XObject, with CRLF/CR splitting and `fontMetrics`-derived vertical margins for Indic/Arabic scripts (#166 follow-up).
+- Fixed PDF viewer edit toolbar (`AnnotationToolbar`) being hidden behind the Android navigation bar in edge-to-edge mode and avoided duplicate bottom nav insets on the floating page indicator (#164).
+- Fixed zoomed vertical pan edge unwind, prevented double-scrolling during 1x→zoomed pinch transitions, and added 1:1 H/V pan parity regression tests (#141).
+- Fixed Scan to PDF camera preview appearing zoomed/cropped compared with the captured photo by using `PreviewView.ScaleType.FIT_CENTER` on a black background and a shared 4:3 `ResolutionSelector` (#165).
+- Fixed visual jump and flicker when opening Settings by moving main-tab bars into `MainTabScaffold` so `NavHost` stays full-screen with smooth transitions (#163).
+
+---
+
 ## [1.3.210] - 2026-08-08
 
 ### Added

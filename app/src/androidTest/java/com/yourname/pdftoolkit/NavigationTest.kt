@@ -2,6 +2,7 @@ package com.yourname.pdftoolkit
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -95,6 +96,24 @@ class NavigationTest {
         composeTestRule.waitForIdle()
         
         // Verify Tools screen loads
+        composeTestRule.onNodeWithText("Tools").assertIsDisplayed()
+    }
+
+    @Test
+    fun settingsScreen_opensAndNavigatesBack() {
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Tools").assertIsDisplayed()
+
+        // Navigate to Settings via top bar icon content description
+        composeTestRule.onNodeWithContentDescription("Settings").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Settings").assertIsDisplayed()
+
+        // Navigate back to Tools
+        composeTestRule.activityRule.scenario.onActivity { activity ->
+            activity.onBackPressedDispatcher.onBackPressed()
+        }
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Tools").assertIsDisplayed()
     }
 }

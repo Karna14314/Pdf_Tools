@@ -16,6 +16,7 @@ import android.util.Log
 import android.util.LruCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
@@ -29,6 +30,7 @@ import com.tom_roush.pdfbox.rendering.PDFRenderer
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
+import com.yourname.pdftoolkit.domain.operations.PdfText
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -1260,24 +1262,13 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
                                             blendMode = com.tom_roush.pdfbox.pdmodel.graphics.blend.BlendMode.NORMAL
                                         }
                                         cs.setGraphicsStateParameters(gs)
-                                        cs.setNonStrokingColor(txtItem.color.red, txtItem.color.green, txtItem.color.blue)
                                         val pw = importedPage.mediaBox.width
                                         val baseX = txtItem.x * pw
                                         val baseY = pageHeight - (txtItem.y * pageHeight) - txtItem.fontSizePt
-                                        val font = com.tom_roush.pdfbox.pdmodel.font.PDType1Font.HELVETICA
-                                        val lines = txtItem.text.split("\n")
-                                        lines.forEachIndexed { lineIdx, line ->
-                                            cs.beginText()
-                                            cs.setFont(font, txtItem.fontSizePt)
-                                            cs.newLineAtOffset(baseX, baseY - lineIdx * (txtItem.fontSizePt * 1.2f))
-                                            try {
-                                                cs.showText(line)
-                                            } catch (_: Exception) {
-                                                val asciiSafe = line.replace(Regex("[^\\x20-\\x7E]"), "?")
-                                                cs.showText(asciiSafe)
-                                            }
-                                            cs.endText()
-                                        }
+                                        val textColor = txtItem.color.copy(alpha = 1f).toArgb()
+                                        val lines = PdfText.splitLines(txtItem.text)
+                                        PdfText(destDoc, lines, txtItem.fontSizePt, textColor)
+                                            .draw(cs, baseX, baseY)
                                     } catch (e: Exception) {
                                         Log.w("PdfViewerVM", "Failed to draw text overlay", e)
                                     }
@@ -1437,7 +1428,7 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
                                             textPaint.textSize = txtItem.fontSizePt * RENDER_SCALE
                                             val startX = txtItem.x * workingBitmap.width
                                             var curY = txtItem.y * workingBitmap.height + textPaint.textSize
-                                            txtItem.text.split("\n").forEach { line ->
+                                            PdfText.splitLines(txtItem.text).forEach { line ->
                                                 canvas.drawText(line, startX, curY, textPaint)
                                                 curY += textPaint.textSize * 1.2f
                                             }
