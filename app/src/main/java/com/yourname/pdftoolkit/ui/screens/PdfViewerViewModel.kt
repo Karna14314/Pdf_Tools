@@ -1266,11 +1266,9 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
                                         val baseX = txtItem.x * pw
                                         val baseY = pageHeight - (txtItem.y * pageHeight) - txtItem.fontSizePt
                                         val textColor = txtItem.color.copy(alpha = 1f).toArgb()
-                                        val lines = txtItem.text.split("\n")
-                                        lines.forEachIndexed { lineIdx, line ->
-                                            PdfText(destDoc, line, txtItem.fontSizePt, textColor)
-                                                .draw(cs, baseX, baseY - lineIdx * (txtItem.fontSizePt * 1.2f))
-                                        }
+                                        val lines = PdfText.splitLines(txtItem.text)
+                                        PdfText(destDoc, lines, txtItem.fontSizePt, textColor)
+                                            .draw(cs, baseX, baseY)
                                     } catch (e: Exception) {
                                         Log.w("PdfViewerVM", "Failed to draw text overlay", e)
                                     }
@@ -1430,7 +1428,7 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
                                             textPaint.textSize = txtItem.fontSizePt * RENDER_SCALE
                                             val startX = txtItem.x * workingBitmap.width
                                             var curY = txtItem.y * workingBitmap.height + textPaint.textSize
-                                            txtItem.text.split("\n").forEach { line ->
+                                            PdfText.splitLines(txtItem.text).forEach { line ->
                                                 canvas.drawText(line, startX, curY, textPaint)
                                                 curY += textPaint.textSize * 1.2f
                                             }

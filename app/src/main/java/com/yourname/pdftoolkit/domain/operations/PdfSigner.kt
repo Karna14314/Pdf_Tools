@@ -161,7 +161,7 @@ class PdfSigner(private val context: Context) {
                 val page = document.getPage(pageIdx)
                 val pagePlacement = placement.copy(pageIndex = pageIdx)
                 addSignatureToPage(document, page, signatureBitmap, pagePlacement)
-                if (signatureExtras.isNotEmpty()) {
+                if (signatureExtras != null) {
                     addSignatureExtras(document, page, pagePlacement, signatureExtras)
                 }
                 progressCallback(40 + ((idx + 1) * 40 / pagesToSign.size))
@@ -270,7 +270,7 @@ class PdfSigner(private val context: Context) {
                 val page = document.getPage(pageIdx)
                 val pagePlacement = placement.copy(pageIndex = pageIdx)
                 addSignatureToPage(document, page, scaledBitmap, pagePlacement)
-                if (signatureExtras.isNotEmpty()) {
+                if (signatureExtras != null) {
                     addSignatureExtras(document, page, pagePlacement, signatureExtras)
                 }
             }
@@ -473,13 +473,14 @@ class PdfSigner(private val context: Context) {
     }
     
     /**
-     * Prepare the signature extras (name, date, initials) once so that all pages share them.
+     * Prepare the signature extras (name, date, initials) once so that all pages share them
+     * and non-Latin glyphs only embed a single font subset.
      */
-    private fun createSignatureExtras(document: PDDocument, extras: SignatureExtras): List<PdfText> {
+    private fun createSignatureExtras(document: PDDocument, extras: SignatureExtras): PdfText? {
         val lines = mutableListOf<String>()
         
         if (extras.addName && extras.name.isNotBlank()) {
-            lines.add(extras.name)
+            lines.addAll(PdfText.splitLines(extras.name))
         }
         
         if (extras.addDate) {
@@ -488,10 +489,10 @@ class PdfSigner(private val context: Context) {
         }
         
         if (extras.addInitials && extras.initials.isNotBlank()) {
-            lines.add("Initials: ${extras.initials}")
+            lines.addAll(PdfText.splitLines("Initials: ${extras.initials}"))
         }
         
-        return lines.map { PdfText(document, it, 10f, Color.BLACK) }
+        return if (lines.isEmpty()) null else PdfText(document, lines, 10f, Color.BLACK, lineHeight = 12f)
     }
     
     /**
@@ -501,7 +502,7 @@ class PdfSigner(private val context: Context) {
         document: PDDocument,
         page: PDPage,
         placement: SignaturePlacement,
-        extras: List<PdfText>
+        extras: PdfText
     ) {
         val contentStream = PDPageContentStream(
             document,
@@ -512,11 +513,7 @@ class PdfSigner(private val context: Context) {
         )
         
         try {
-            var yOffset = placement.y - 15f
-            for (text in extras) {
-                text.draw(contentStream, placement.x, yOffset)
-                yOffset -= 12f
-            }
+            extras.draw(contentStream, placement.x, placement.y - 15f)
         } finally {
             contentStream.close()
         }
