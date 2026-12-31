@@ -30,8 +30,11 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.ui.graphics.Color
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -1285,6 +1288,19 @@ private fun PerspectiveCropDialog(
 }
 
 /**
+ * Shared CameraX preview/capture configuration so the live viewfinder matches the captured photo
+ * instead of zooming/cropping a 4:3 sensor stream to fill a tall display (#165).
+ */
+internal object CameraPreviewConfig {
+    val previewScaleType: PreviewView.ScaleType = PreviewView.ScaleType.FIT_CENTER
+
+    fun buildResolutionSelector(): ResolutionSelector =
+        ResolutionSelector.Builder()
+            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+            .build()
+}
+
+/**
  * Camera preview screen for capturing images.
  */
 @Composable
@@ -1302,20 +1318,30 @@ private fun CameraScreen(
     }
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
     
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
         AndroidView(
             factory = { ctx ->
                 PreviewView(ctx).apply {
+                    scaleType = CameraPreviewConfig.previewScaleType
                     val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                     
                     cameraProviderFuture.addListener({
                         val cameraProvider = cameraProviderFuture.get()
+                        val resolutionSelector = CameraPreviewConfig.buildResolutionSelector()
                         
-                        val preview = Preview.Builder().build().also {
-                            it.setSurfaceProvider(surfaceProvider)
-                        }
+                        val preview = Preview.Builder()
+                            .setResolutionSelector(resolutionSelector)
+                            .build()
+                            .also {
+                                it.setSurfaceProvider(surfaceProvider)
+                            }
                         
                         imageCapture = ImageCapture.Builder()
+                            .setResolutionSelector(resolutionSelector)
                             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                             .build()
                         
