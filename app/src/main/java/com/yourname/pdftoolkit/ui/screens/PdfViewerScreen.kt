@@ -919,7 +919,13 @@ fun PdfViewerScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 32.dp)
-                    .navigationBarsPadding()
+                    .then(
+                        if (shouldApplyNavBarPaddingToPageIndicator(toolState is PdfTool.Edit, showControls)) {
+                            Modifier.navigationBarsPadding()
+                        } else {
+                            Modifier
+                        }
+                    )
             ) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
@@ -1298,8 +1304,13 @@ fun PdfViewerScreen(
     }
 }
 
+internal fun shouldApplyNavBarPaddingToPageIndicator(
+    isEditMode: Boolean,
+    showControls: Boolean
+): Boolean = !(isEditMode && showControls)
+
 @Composable
-private fun AnnotationToolbar(
+internal fun AnnotationToolbar(
     selectedTool: AnnotationTool,
     selectedColor: Color,
     onToolSelected: (AnnotationTool) -> Unit,
@@ -1319,6 +1330,8 @@ private fun AnnotationToolbar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .testTag("AnnotationToolbarRow")
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
