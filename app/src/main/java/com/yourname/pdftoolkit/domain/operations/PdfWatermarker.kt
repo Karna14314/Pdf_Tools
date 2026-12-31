@@ -17,7 +17,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import kotlin.math.cos
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -136,13 +135,15 @@ class PdfWatermarker {
                 else -> null
             }
             
-            // Prepare the text once so that all pages share it
+            // Prepare the text once so that all pages share it.
+            // Keep the text color opaque because addTextWatermark applies config.opacity once
+            // via PDExtendedGraphicsState for both Helvetica and embedded vector forms.
             val watermarkText: PdfText? = when (val type = config.type) {
                 is WatermarkType.Text -> PdfText(
                     document,
                     type.content,
                     type.fontSize,
-                    Color.argb((config.opacity * 255).roundToInt(), 128, 128, 128), // Gray color
+                    Color.rgb(128, 128, 128), // Gray color
                     bold = true
                 )
                 else -> null
@@ -237,7 +238,7 @@ class PdfWatermarker {
             
             // Calculate text dimensions
             val textWidth = text.width
-            val textHeight = textConfig.fontSize
+            val textHeight = text.height
             
             if (position == WatermarkPosition.TILED) {
                 // Tiled watermark
@@ -271,7 +272,7 @@ class PdfWatermarker {
         if (text.width <= 0f) return // Only invisible characters, the loop below would never end
         
         val spacing = text.width * 1.5f
-        val verticalSpacing = textConfig.fontSize * 3
+        val verticalSpacing = maxOf(textConfig.fontSize * 3, text.height * 1.5f)
         
         var y = 0f
         while (y < pageHeight + verticalSpacing) {
