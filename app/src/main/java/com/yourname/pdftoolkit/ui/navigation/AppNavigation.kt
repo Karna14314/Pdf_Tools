@@ -2,11 +2,14 @@ package com.yourname.pdftoolkit.ui.navigation
 
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -362,22 +365,6 @@ fun AppNavigation(
         }
     }
     
-    // Track current route
-    val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route
-    
-    // Bottom bar is shown only on main tabs
-    val showBottomBar = currentRoute in listOf(
-        Screen.Tools.route,
-        Screen.Files.route
-    )
-    
-    // Top bar is shown only on main tabs
-    val showTopBar = currentRoute in listOf(
-        Screen.Tools.route,
-        Screen.Files.route
-    )
-    
     // History sidebar state
     var isHistorySidebarOpen by remember { mutableStateOf(false) }
 
@@ -390,116 +377,100 @@ fun AppNavigation(
     Box(modifier = modifier.fillMaxSize()) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        // Each screen handles system bar insets itself (its own TopAppBar / Scaffold, or the
-        // top and bottom bars below on the main tabs). Applying them here too doubled the gap
-        // above every tool screen's title.
+        // Each screen handles system bar insets itself (its own TopAppBar / Scaffold, or
+        // MainTabScaffold on the main tabs). Keeping the outer NavHost free of conditional
+        // topBar/bottomBar padding prevents the layout jump and flicker when opening Settings (#163).
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            if (showTopBar) {
-                TopAppBar(
-                    navigationIcon = {
-                        IconButton(onClick = { isHistorySidebarOpen = true }) {
-                            Icon(
-                                imageVector = Icons.Default.Menu,
-                                contentDescription = stringResource(R.string.nav_open_history)
-                            )
-                        }
-                    },
-                    title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // App Icon
-                            Surface(
-                                shape = MaterialTheme.shapes.small,
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PictureAsPdf,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(6.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(
-                                text = when (currentRoute) {
-                                    Screen.Tools.route -> stringResource(R.string.app_name)
-                                    Screen.Files.route -> stringResource(R.string.nav_tab_files)
-                                    else -> stringResource(R.string.app_name)
-                                },
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    },
-                    actions = {
-                        IconButton(
-                            onClick = {
-                                safeNavigate(navController, Screen.Settings.route)
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = stringResource(R.string.settings_title)
-                            )
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    )
-                )
-            }
-        },
-        bottomBar = {
-            AnimatedVisibility(
-                visible = showBottomBar,
-                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
-            ) {
-                BottomNavigationBar(
-                    navController = navController,
-                    currentRoute = currentRoute
-                )
-            }
-        }
+        snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { paddingValues ->
         NavHost(
             navController = navController,
             startDestination = actualStartDestination,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
+                .padding(paddingValues),
+            enterTransition = {
+                if (NavigationTransitions.isTabToTabTransition(
+                        initialState.destination.route,
+                        targetState.destination.route
+                    )
+                ) {
+                    EnterTransition.None
+                } else {
+                    fadeIn(tween(NavigationTransitions.ENTER_DURATION_MS, easing = FastOutSlowInEasing))
+                }
+            },
+            exitTransition = { ExitTransition.None },
+            popEnterTransition = { EnterTransition.None },
+            popExitTransition = {
+                if (NavigationTransitions.isTabToTabTransition(
+                        initialState.destination.route,
+                        targetState.destination.route
+                    )
+                ) {
+                    ExitTransition.None
+                } else {
+                    fadeOut(tween(NavigationTransitions.EXIT_DURATION_MS, easing = FastOutSlowInEasing))
+                }
+            }
         ) {
             // Main Tabs
             composable(Screen.Tools.route) {
-                ToolsScreen(
-                    onNavigateToScreen = { screen ->
-                        safeNavigate(navController, screen.route)
-                    },
-                    onNavigateToRoute = { route ->
-                        safeNavigate(navController, route)
-                    },
-                    onOpenPdfViewer = { uri, name ->
-                        navigateToPdfViewer(navController, uri, name)
-                    }
-                )
+                MainTabScaffold(
+                    navController = navController,
+                    currentRoute = Screen.Tools.route,
+                    onOpenHistory = { isHistorySidebarOpen = true },
+                    onOpenSettings = { safeNavigate(navController, Screen.Settings.route) }
+                ) {
+                    ToolsScreen(
+                        onNavigateToScreen = { screen ->
+                            safeNavigate(navController, screen.route)
+                        },
+                        onNavigateToRoute = { route ->
+                            safeNavigate(navController, route)
+                        },
+                        onOpenPdfViewer = { uri, name ->
+                            navigateToPdfViewer(navController, uri, name)
+                        }
+                    )
+                }
             }
             
             composable(Screen.Files.route) {
-                FilesScreen(
-                    onOpenPdfViewer = { uri, name ->
-                        navigateToPdfViewer(navController, uri, name)
-                    },
-                    onOpenDocViewer = { uri, name ->
-                        navigateToDocViewer(navController, uri, name)
-                    }
-                )
+                MainTabScaffold(
+                    navController = navController,
+                    currentRoute = Screen.Files.route,
+                    onOpenHistory = { isHistorySidebarOpen = true },
+                    onOpenSettings = { safeNavigate(navController, Screen.Settings.route) }
+                ) {
+                    FilesScreen(
+                        onOpenPdfViewer = { uri, name ->
+                            navigateToPdfViewer(navController, uri, name)
+                        },
+                        onOpenDocViewer = { uri, name ->
+                            navigateToDocViewer(navController, uri, name)
+                        }
+                    )
+                }
             }
             
-            composable(Screen.Settings.route) {
+            composable(
+                route = Screen.Settings.route,
+                enterTransition = {
+                    slideInHorizontally(
+                        animationSpec = tween(NavigationTransitions.ENTER_DURATION_MS, easing = FastOutSlowInEasing),
+                        initialOffsetX = { fullWidth -> fullWidth / 10 }
+                    ) + fadeIn(tween(NavigationTransitions.ENTER_DURATION_MS, easing = FastOutSlowInEasing))
+                },
+                exitTransition = { ExitTransition.None },
+                popEnterTransition = { EnterTransition.None },
+                popExitTransition = {
+                    slideOutHorizontally(
+                        animationSpec = tween(NavigationTransitions.EXIT_DURATION_MS, easing = FastOutSlowInEasing),
+                        targetOffsetX = { fullWidth -> fullWidth / 10 }
+                    ) + fadeOut(tween(NavigationTransitions.EXIT_DURATION_MS, easing = FastOutSlowInEasing))
+                }
+            ) {
                 SettingsScreen(
                     onNavigateBack = { navController.popBackStack() }
                 )
@@ -863,6 +834,105 @@ fun AppNavigation(
         }
     )
     } // End Box
+}
+
+/**
+ * Route classification and shared animation timings for smooth, jump-free transitions (#163).
+ */
+internal object NavigationTransitions {
+    const val ENTER_DURATION_MS = 220
+    const val EXIT_DURATION_MS = 180
+
+    fun isMainTabRoute(route: String?): Boolean =
+        route == Screen.Tools.route || route == Screen.Files.route
+
+    fun isTabToTabTransition(fromRoute: String?, toRoute: String?): Boolean =
+        isMainTabRoute(fromRoute) && isMainTabRoute(toRoute)
+}
+
+/**
+ * Shared Scaffold chrome for the main tabs (Tools and Files).
+ * Hosting TopAppBar and BottomNavigationBar per tab destination keeps them anchored in place
+ * while Settings or tool screens transition smoothly over the full screen.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MainTabScaffold(
+    navController: NavHostController,
+    currentRoute: String,
+    onOpenHistory: () -> Unit,
+    onOpenSettings: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onOpenHistory) {
+                        Icon(
+                            imageVector = Icons.Default.Menu,
+                            contentDescription = stringResource(R.string.nav_open_history)
+                        )
+                    }
+                },
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PictureAsPdf,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(6.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = when (currentRoute) {
+                                Screen.Tools.route -> stringResource(R.string.app_name)
+                                Screen.Files.route -> stringResource(R.string.nav_tab_files)
+                                else -> stringResource(R.string.app_name)
+                            },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = stringResource(R.string.settings_title)
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                )
+            )
+        },
+        bottomBar = {
+            BottomNavigationBar(
+                navController = navController,
+                currentRoute = currentRoute
+            )
+        }
+    ) { tabPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(tabPadding)
+        ) {
+            content()
+        }
+    }
 }
 
 /**
