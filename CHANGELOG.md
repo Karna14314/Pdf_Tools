@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.3.231] - 2027-01-01
+
+### Fixed
+- Fixed `PdfViewerViewModel.onCleared()` `IllegalStateException` (`LruCache` `sizeOf() is reporting inconsistent results!`) by no longer recycling bitmaps still held in `bitmapCache`, and stopped the cleanup coroutine from rethrowing errors (errors are now logged).
+- Stopped recycling on-screen cached bitmaps on eviction/removal in `PdfViewerViewModel`, `PdfThumbnailGrid`, `MergeViewModel`, and `InteractivePreviewEngine`, preventing recycled-bitmap draw crashes (`RecordingCanvas.throwIfCannotDraw`) while keeping `recycle()` for temporary export/conversion bitmaps.
+- Replaced `MemoryGuard`'s uncatchable `OutOfMemoryError` with `LowMemoryException : IOException`, mapped it before generic `IOException` in `ExceptionHandler`, moved `MemoryGuard.checkMemory` inside `try` blocks across `PdfSplitter`, `PdfMerger`, `PdfMetadataManager`, `TextExtractor`, and `PdfSecurityManager`, and surfaced clear low-memory error messages in their UI screens instead of crashes or silent empty/`0`/`false` results.
+- Backed output documents with `MemoryUsageSetting.setupTempFileOnly()` and temp-file staging in `PdfSplitter` (`splitAllPages`, `splitByRanges`, `extractPages`) and `ImageConverter.imagesToPdf`, caught `OutOfMemoryError` to return `Result.failure(LowMemoryException)`, closed documents safely, and cleaned up partial outputs on failure.
+
+---
+
 ## [1.3.230] - 2026-12-31
 
 ### Added

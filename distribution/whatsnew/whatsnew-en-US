@@ -1,4 +1,3 @@
-• Word (DOCX) viewer overhaul: accurate 1:1 page pagination, lazy page loading, and search highlighting with match jumping
-• PDF Editor: add text/images, redaction, smoother highlighter blending & undo/redo, and multi-page signing
-• Restored the classic PDF Toolkit app icon
-• Fixed top status bar styling, search focus, and document loading stability
+• Fixed crashes when closing or scrolling large PDFs (stopped recycling cached on-screen bitmaps and fixed ViewModel cleanup)
+• Improved low-memory handling across split, merge, extract, metadata, text extraction, and security tools with clear error messages
+• Reduced memory usage and prevented partial outputs when splitting large PDFs or converting many photos to PDF
