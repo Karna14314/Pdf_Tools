@@ -85,7 +85,7 @@ fun InteractivePreviewEngine(
             withContext(Dispatchers.IO) {
                 try {
                     if (lastCachedUri != fileUri) {
-                        pageBitmapCache.values.forEach { if (!it.isRecycled) it.recycle() }
+                        // Drop references and let GC reclaim; Canvas may still be drawing old bitmaps.
                         pageBitmapCache.clear()
                         lastCachedUri = fileUri
                     }
@@ -119,7 +119,7 @@ fun InteractivePreviewEngine(
                             .map { it.sourcePageIndex }.filter { it >= 0 }.toSet()
                         val keep = (visible + eager).toSet()
                         pageBitmapCache.keys.filter { it !in keep }.forEach { stale ->
-                            pageBitmapCache.remove(stale)?.let { if (!it.isRecycled) it.recycle() }
+                            pageBitmapCache.remove(stale)
                         }
                         pdfRenderer.close()
                     }

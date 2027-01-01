@@ -102,18 +102,16 @@ class PdfMerger {
         outputStream: OutputStream,
         onProgress: (Float) -> Unit = {}
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        MemoryGuard.checkMemory("mergeItems")
-
-        if (items.isEmpty()) {
-            return@withContext Result.failure(
-                IllegalArgumentException("At least 1 file is required for merging")
-            )
-        }
-
         val merger = PDFMergerUtility()
         var destinationDocument: PDDocument? = null
 
         try {
+            MemoryGuard.checkMemory("mergeItems")
+            if (items.isEmpty()) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("At least 1 file is required for merging")
+                )
+            }
             ensureActive()
             // Temp-file backing so large merges don't accumulate fully in the heap (OOM fix).
             destinationDocument = PDDocument(MemoryUsageSetting.setupTempFileOnly())

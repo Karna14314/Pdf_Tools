@@ -44,6 +44,7 @@ import com.yourname.pdftoolkit.domain.operations.MergeItemType
 import com.yourname.pdftoolkit.domain.operations.MergePageItem
 import com.yourname.pdftoolkit.domain.operations.PdfMerger
 import com.yourname.pdftoolkit.ui.components.*
+import com.yourname.pdftoolkit.util.ExceptionHandler
 import com.yourname.pdftoolkit.util.FileOpener
 import com.yourname.pdftoolkit.util.OutputFolderManager
 import com.yourname.pdftoolkit.util.safeLaunch
@@ -146,14 +147,14 @@ fun MergeScreen(
                             },
                             onFailure = { error ->
                                 outputResult.outputFile.file.delete()
-                                Triple(false, error.message ?: context.getString(R.string.merge_failed), null)
+                                Triple(false, ExceptionHandler.getErrorMessage(error), null)
                             }
                         )
                     } else {
                         Triple(false, context.getString(R.string.error_cannot_create_output), null)
                     }
                 } catch (e: Exception) {
-                    Triple(false, e.message ?: context.getString(R.string.merge_failed), null)
+                    Triple(false, ExceptionHandler.getErrorMessage(e), null)
                 }
             }
 
@@ -472,7 +473,7 @@ private fun performMerge(
                     onResult(true, "Successfully merged ${selectedItems.size} files", outputUri)
                 },
                 onFailure = { error ->
-                    onResult(false, error.message ?: "Merge failed", null)
+                    onResult(false, ExceptionHandler.getErrorMessage(error), null)
                 }
             )
         } else {

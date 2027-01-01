@@ -61,10 +61,10 @@ class PdfMetadataManager {
         context: Context,
         uri: Uri
     ): Result<PdfMetadata> = withContext(Dispatchers.IO) {
-        MemoryGuard.checkMemory("Read Metadata")
         var document: PDDocument? = null
         
         try {
+            MemoryGuard.checkMemory("Read Metadata")
             val inputStream = context.contentResolver.openInputStream(uri)
                 ?: return@withContext Result.failure(
                     IllegalStateException("Cannot open input file")
@@ -114,10 +114,10 @@ class PdfMetadataManager {
         metadata: EditableMetadata,
         onProgress: (Float) -> Unit = {}
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        MemoryGuard.checkMemory("Update Metadata")
         var document: PDDocument? = null
         
         try {
+            MemoryGuard.checkMemory("Update Metadata")
             onProgress(0.2f)
             
             val inputStream = context.contentResolver.openInputStream(inputUri)
@@ -167,10 +167,10 @@ class PdfMetadataManager {
         outputStream: OutputStream,
         onProgress: (Float) -> Unit = {}
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        MemoryGuard.checkMemory("Remove Metadata")
         var document: PDDocument? = null
         
         try {
+            MemoryGuard.checkMemory("Remove Metadata")
             onProgress(0.2f)
             
             val inputStream = context.contentResolver.openInputStream(inputUri)

@@ -30,7 +30,9 @@ import com.yourname.pdftoolkit.data.OperationType
 import com.yourname.pdftoolkit.data.PdfFileInfo
 import com.yourname.pdftoolkit.domain.operations.PdfSplitter
 import com.yourname.pdftoolkit.ui.components.*
+import com.yourname.pdftoolkit.util.ExceptionHandler
 import com.yourname.pdftoolkit.util.FileOpener
+import com.yourname.pdftoolkit.util.LowMemoryException
 import com.yourname.pdftoolkit.util.OutputFolderManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -76,7 +78,15 @@ fun ExtractScreen(
             selectedPages = emptySet()
             
             scope.launch {
-                pageCount = pdfSplitter.getPageCount(context, uri)
+                try {
+                    pageCount = pdfSplitter.getPageCount(context, uri)
+                } catch (e: LowMemoryException) {
+                    selectedFile = null
+                    pageCount = 0
+                    resultSuccess = false
+                    resultMessage = ExceptionHandler.getErrorMessage(e)
+                    showResult = true
+                }
             }
         }
     }
@@ -95,15 +105,15 @@ fun ExtractScreen(
                 
                 val outputStream = context.contentResolver.openOutputStream(outputUri)
                 if (outputStream != null) {
-                    val result = pdfSplitter.extractPages(
-                        context = context,
-                        inputUri = file.uri,
-                        pageNumbers = selectedPages.sorted(),
-                        outputStream = outputStream,
-                        onProgress = { progress = it }
-                    )
-                    
-                    outputStream.close()
+                    val result = outputStream.use { outStream ->
+                        pdfSplitter.extractPages(
+                            context = context,
+                            inputUri = file.uri,
+                            pageNumbers = selectedPages.sorted(),
+                            outputStream = outStream,
+                            onProgress = { progress = it }
+                        )
+                    }
                     
                     result.fold(
                         onSuccess = { count ->
@@ -112,8 +122,9 @@ fun ExtractScreen(
                             resultUri = outputUri
                         },
                         onFailure = { error ->
+                            runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, outputUri) }
                             resultSuccess = false
-                            resultMessage = error.message ?: "Extraction failed"
+                            resultMessage = ExceptionHandler.getErrorMessage(error)
                         }
                     )
                 } else {
@@ -136,21 +147,23 @@ fun ExtractScreen(
             val pagesList = selectedPages.sorted()
             
             val result = withContext(Dispatchers.IO) {
+                var createdFile: java.io.File? = null
                 try {
                     val fileName = FileManager.generateOutputFileName("extracted")
                     val outputResult = OutputFolderManager.createOutputStream(context, fileName)
                     
                     if (outputResult != null) {
+                        createdFile = outputResult.outputFile.file
                         val file = selectedFile!!
-                        val extractResult = pdfSplitter.extractPages(
-                            context = context,
-                            inputUri = file.uri,
-                            pageNumbers = pagesList,
-                            outputStream = outputResult.outputStream,
-                            onProgress = { progress = it }
-                        )
-                        
-                        outputResult.outputStream.close()
+                        val extractResult = outputResult.outputStream.use { outStream ->
+                            pdfSplitter.extractPages(
+                                context = context,
+                                inputUri = file.uri,
+                                pageNumbers = pagesList,
+                                outputStream = outStream,
+                                onProgress = { progress = it }
+                            )
+                        }
                         
                         extractResult.fold(
                             onSuccess = { count ->
@@ -158,14 +171,15 @@ fun ExtractScreen(
                             },
                             onFailure = { error ->
                                 outputResult.outputFile.file.delete()
-                                Triple(false, error.message ?: "Extraction failed", null)
+                                Triple(false, ExceptionHandler.getErrorMessage(error), null)
                             }
                         )
                     } else {
                         Triple(false, "Cannot create output file", null)
                     }
                 } catch (e: Exception) {
-                    Triple(false, e.message ?: "Extraction failed", null)
+                    createdFile?.delete()
+                    Triple(false, ExceptionHandler.getErrorMessage(e), null)
                 }
             }
             

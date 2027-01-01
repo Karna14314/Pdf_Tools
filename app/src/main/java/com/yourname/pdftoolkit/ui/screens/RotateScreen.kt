@@ -25,7 +25,9 @@ import com.yourname.pdftoolkit.data.PdfFileInfo
 import com.yourname.pdftoolkit.domain.operations.PdfRotator
 import com.yourname.pdftoolkit.domain.operations.PdfSplitter
 import com.yourname.pdftoolkit.ui.components.*
+import com.yourname.pdftoolkit.util.ExceptionHandler
 import com.yourname.pdftoolkit.util.FileOpener
+import com.yourname.pdftoolkit.util.LowMemoryException
 import com.yourname.pdftoolkit.util.OutputFolderManager
 import com.yourname.pdftoolkit.util.safeLaunch
 import kotlinx.coroutines.Dispatchers
@@ -75,7 +77,15 @@ fun RotateScreen(
             pageRotations = emptyMap()
 
             scope.launch {
-                pageCount = pdfSplitter.getPageCount(context, uri)
+                try {
+                    pageCount = pdfSplitter.getPageCount(context, uri)
+                } catch (e: LowMemoryException) {
+                    selectedFile = null
+                    pageCount = 0
+                    resultSuccess = false
+                    resultMessage = ExceptionHandler.getErrorMessage(e)
+                    showResult = true
+                }
             }
         }
     }

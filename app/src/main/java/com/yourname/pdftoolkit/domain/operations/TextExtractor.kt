@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.OutputStream
 import java.io.OutputStreamWriter
+import com.yourname.pdftoolkit.util.LowMemoryException
 import com.yourname.pdftoolkit.util.MemoryGuard
 import java.nio.charset.StandardCharsets
 
@@ -56,10 +57,10 @@ class TextExtractor {
         options: TextExtractionOptions = TextExtractionOptions(),
         onProgress: (Float) -> Unit = {}
     ): Result<TextExtractionResult> = withContext(Dispatchers.IO) {
-        MemoryGuard.checkMemory("extractToTextFile")
         var document: PDDocument? = null
         
         try {
+            MemoryGuard.checkMemory("extractToTextFile")
             onProgress(0.1f)
             
             val inputStream = context.contentResolver.openInputStream(inputUri)
@@ -141,8 +142,8 @@ class TextExtractor {
         uri: Uri,
         options: TextExtractionOptions = TextExtractionOptions()
     ): String = withContext(Dispatchers.IO) {
-        MemoryGuard.checkMemory("extractToString")
         try {
+            MemoryGuard.checkMemory("extractToString")
             context.contentResolver.openInputStream(uri)?.use { inputStream ->
                 PDDocument.load(inputStream, MemoryUsageSetting.setupTempFileOnly()).use { document ->
                     val textStripper = PDFTextStripper().apply {
@@ -154,6 +155,8 @@ class TextExtractor {
                     textStripper.getText(document)
                 }
             } ?: ""
+        } catch (e: LowMemoryException) {
+            throw e
         } catch (e: Exception) {
             ""
         }
@@ -172,8 +175,8 @@ class TextExtractor {
         uri: Uri,
         pageNumber: Int
     ): String = withContext(Dispatchers.IO) {
-        MemoryGuard.checkMemory("extractFromPage")
         try {
+            MemoryGuard.checkMemory("extractFromPage")
             context.contentResolver.openInputStream(uri)?.use { inputStream ->
                 PDDocument.load(inputStream, MemoryUsageSetting.setupTempFileOnly()).use { document ->
                     if (pageNumber < 1 || pageNumber > document.numberOfPages) {
@@ -189,6 +192,8 @@ class TextExtractor {
                     textStripper.getText(document)
                 }
             } ?: ""
+        } catch (e: LowMemoryException) {
+            throw e
         } catch (e: Exception) {
             ""
         }
@@ -206,8 +211,8 @@ class TextExtractor {
         context: Context,
         uri: Uri
     ): Boolean = withContext(Dispatchers.IO) {
-        MemoryGuard.checkMemory("hasExtractableText")
         try {
+            MemoryGuard.checkMemory("hasExtractableText")
             context.contentResolver.openInputStream(uri)?.use { inputStream ->
                 PDDocument.load(inputStream, MemoryUsageSetting.setupTempFileOnly()).use { document ->
                     val textStripper = PDFTextStripper().apply {
@@ -219,6 +224,8 @@ class TextExtractor {
                     text.trim().isNotEmpty()
                 }
             } ?: false
+        } catch (e: LowMemoryException) {
+            throw e
         } catch (e: Exception) {
             false
         }
@@ -257,10 +264,10 @@ class TextExtractor {
         searchText: String,
         caseSensitive: Boolean = false
     ): List<Int> = withContext(Dispatchers.IO) {
-        MemoryGuard.checkMemory("searchText")
         val pagesWithText = mutableListOf<Int>()
         
         try {
+            MemoryGuard.checkMemory("searchText")
             context.contentResolver.openInputStream(uri)?.use { inputStream ->
                 PDDocument.load(inputStream, MemoryUsageSetting.setupTempFileOnly()).use { document ->
                     for (pageNum in 1..document.numberOfPages) {
@@ -283,6 +290,8 @@ class TextExtractor {
                     }
                 }
             }
+        } catch (e: LowMemoryException) {
+            throw e
         } catch (e: Exception) {
             // Return empty list on error
         }

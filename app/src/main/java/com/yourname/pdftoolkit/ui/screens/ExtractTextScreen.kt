@@ -23,6 +23,8 @@ import com.yourname.pdftoolkit.data.PdfFileInfo
 import com.yourname.pdftoolkit.domain.operations.TextExtractionOptions
 import com.yourname.pdftoolkit.domain.operations.TextExtractor
 import com.yourname.pdftoolkit.ui.components.*
+import com.yourname.pdftoolkit.util.ExceptionHandler
+import com.yourname.pdftoolkit.util.LowMemoryException
 import kotlinx.coroutines.launch
 
 /**
@@ -61,15 +63,25 @@ fun ExtractTextScreen(
             // Check if PDF has extractable text
             scope.launch {
                 isChecking = true
-                hasExtractableText = textExtractor.hasExtractableText(context, uri)
-                
-                if (hasExtractableText == true) {
-                    // Get preview of first page
-                    previewText = textExtractor.extractFromPage(context, uri, 1)
-                        .take(500)
-                        .let { if (it.length == 500) "$it..." else it }
+                try {
+                    hasExtractableText = textExtractor.hasExtractableText(context, uri)
+                    
+                    if (hasExtractableText == true) {
+                        // Get preview of first page
+                        previewText = textExtractor.extractFromPage(context, uri, 1)
+                            .take(500)
+                            .let { if (it.length == 500) "$it..." else it }
+                    }
+                } catch (e: LowMemoryException) {
+                    selectedFile = null
+                    hasExtractableText = null
+                    previewText = ""
+                    resultSuccess = false
+                    resultMessage = ExceptionHandler.getErrorMessage(e)
+                    showResult = true
+                } finally {
+                    isChecking = false
                 }
-                isChecking = false
             }
         }
     }
@@ -114,7 +126,7 @@ fun ExtractTextScreen(
                         },
                         onFailure = { error ->
                             resultSuccess = false
-                            resultMessage = error.message ?: "Extraction failed"
+                            resultMessage = ExceptionHandler.getErrorMessage(error)
                         }
                     )
                 } ?: run {

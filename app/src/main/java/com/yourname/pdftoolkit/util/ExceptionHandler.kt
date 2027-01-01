@@ -19,6 +19,7 @@ object ExceptionHandler {
         return when (exception) {
             is FileNotFoundException -> "File not found. It may have been moved or deleted."
             is SecurityException -> "Permission denied. Please grant access to the file."
+            is LowMemoryException -> "Not enough memory to process the file. Try with a smaller PDF or close other apps."
             is IOException -> {
                 when {
                     exception.message?.contains("Permission denied", ignoreCase = true) == true ->
@@ -69,7 +70,7 @@ object ExceptionHandler {
         return when (exception) {
             is SecurityException -> true // User can grant permission
             is FileNotFoundException -> false // File is gone
-            is OutOfMemoryError -> false // Need smaller file
+            is LowMemoryException, is OutOfMemoryError -> false // Need smaller file
             is IOException -> {
                 // Some IO exceptions are recoverable
                 exception.message?.contains("Permission denied", ignoreCase = true) == true ||
@@ -86,7 +87,7 @@ object ExceptionHandler {
         return when (exception) {
             is SecurityException -> "Try selecting the file again and grant access."
             is FileNotFoundException -> "Please select a different file."
-            is OutOfMemoryError -> "Try with a smaller PDF or close other apps."
+            is LowMemoryException, is OutOfMemoryError -> "Try with a smaller PDF or close other apps."
             is IOException -> {
                 when {
                     exception.message?.contains("No space", ignoreCase = true) == true ->

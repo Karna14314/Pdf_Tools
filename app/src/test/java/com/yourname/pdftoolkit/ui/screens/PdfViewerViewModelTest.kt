@@ -1,5 +1,7 @@
 package com.yourname.pdftoolkit.ui.screens
 
+import android.graphics.Bitmap
+import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -7,15 +9,26 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class PdfViewerViewModelTest {
 
-    private lateinit var viewModel: PdfViewerViewModel
+    private class TestablePdfViewerViewModel : PdfViewerViewModel() {
+        fun triggerOnCleared() {
+            onCleared()
+        }
+    }
+
+    private lateinit var viewModel: TestablePdfViewerViewModel
 
     @Before
     fun setup() {
-        viewModel = PdfViewerViewModel()
+        viewModel = TestablePdfViewerViewModel()
     }
 
     @Test
@@ -111,5 +124,94 @@ class PdfViewerViewModelTest {
     fun `undoAnnotation with empty list does nothing`() {
         viewModel.undoAnnotation()
         assertTrue(viewModel.annotations.value.isEmpty())
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `onCleared does not recycle bitmaps or throw LruCache IllegalStateException`() {
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        val cacheField = PdfViewerViewModel::class.java.getDeclaredField("bitmapCache").apply { isAccessible = true }
+        val uiRefsField = PdfViewerViewModel::class.java.getDeclaredField("uiBitmapRefs").apply { isAccessible = true }
+        val activeField = PdfViewerViewModel::class.java.getDeclaredField("activeBitmaps").apply { isAccessible = true }
+
+        val cache = cacheField.get(viewModel) as LruCache<Int, Bitmap>
+        val uiRefs = uiRefsField.get(viewModel) as MutableMap<Int, Bitmap>
+        val active = activeField.get(viewModel) as MutableSet<Bitmap>
+
+        cache.put(0, bitmap)
+        synchronized(active) {
+            uiRefs[0] = bitmap
+            active.add(bitmap)
+        }
+
+        val uncaught = AtomicReference<Throwable?>(null)
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        val latch = CountDownLatch(1)
+        Thread.setDefaultUncaughtExceptionHandler { _, e ->
+            uncaught.compareAndSet(null, e)
+            latch.countDown()
+        }
+        try {
+            viewModel.triggerOnCleared()
+            val deadline = System.currentTimeMillis() + 1000L
+            while (cache.size() > 0 && uncaught.get() == null && System.currentTimeMillis() < deadline) {
+                latch.await(20, TimeUnit.MILLISECONDS)
+            }
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(prevHandler)
+        }
+
+        // Note: Robolectric 4.11.1 (SDK 34) keeps recycled Bitmap.byteCount unchanged (before=400, after=400)
+        // instead of returning 0 like Android ART, so it cannot directly reproduce the LruCache
+        // IllegalStateException ("sizeOf() is reporting inconsistent results!"). Checking !bitmap.isRecycled
+        // directly guards against the root cause.
+        assertNull("onCleared should not throw uncaught exception: ${uncaught.get()}", uncaught.get())
+        assertEquals("bitmapCache should be empty after onCleared", 0, cache.size())
+        assertFalse("Bitmap in cache must not be recycled by onCleared", bitmap.isRecycled)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `bitmapCache removal does not recycle bitmap`() {
+        val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        val cacheField = PdfViewerViewModel::class.java.getDeclaredField("bitmapCache").apply { isAccessible = true }
+        val cache = cacheField.get(viewModel) as LruCache<Int, Bitmap>
+
+        cache.put(0, bitmap)
+        cache.remove(0)
+
+        assertFalse("Removed bitmap must not be recycled; GC should reclaim it", bitmap.isRecycled)
+    }
+
+    @Test
+    fun `onCleared cleanup coroutine logs errors instead of rethrowing`() {
+        val cacheField = PdfViewerViewModel::class.java.getDeclaredField("bitmapCache").apply { isAccessible = true }
+        val entryRemovedInvoked = CountDownLatch(1)
+        val failingCache = object : LruCache<Int, Bitmap>(1024) {
+            override fun entryRemoved(evicted: Boolean, key: Int, oldValue: Bitmap, newValue: Bitmap?) {
+                entryRemovedInvoked.countDown()
+                throw RuntimeException("simulated cleanup failure")
+            }
+        }
+        val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        failingCache.put(0, bitmap)
+        cacheField.set(viewModel, failingCache)
+
+        val uncaught = AtomicReference<Throwable?>(null)
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        val latch = CountDownLatch(1)
+        Thread.setDefaultUncaughtExceptionHandler { _, e ->
+            uncaught.compareAndSet(null, e)
+            latch.countDown()
+        }
+        try {
+            viewModel.triggerOnCleared()
+            assertTrue("Expected onCleared to invoke evictAll()", entryRemovedInvoked.await(1000, TimeUnit.MILLISECONDS))
+            latch.await(250, TimeUnit.MILLISECONDS)
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(prevHandler)
+        }
+
+        assertNull("onCleared must log cleanup errors instead of rethrowing: ${uncaught.get()}", uncaught.get())
     }
 }

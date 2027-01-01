@@ -43,6 +43,7 @@ import com.yourname.pdftoolkit.domain.operations.PageOrientation
 import com.yourname.pdftoolkit.domain.operations.PageSize
 import com.yourname.pdftoolkit.ui.components.*
 import com.yourname.pdftoolkit.util.CropHelper
+import com.yourname.pdftoolkit.util.ExceptionHandler
 import com.yourname.pdftoolkit.util.FileOpener
 import com.yourname.pdftoolkit.util.OutputFolderManager
 import kotlinx.coroutines.Dispatchers
@@ -163,17 +164,17 @@ fun ConvertScreen(
                     
                     val outputStream = context.contentResolver.openOutputStream(outputUri)
                     if (outputStream != null) {
-                        val result = imageConverter.imagesToPdf(
-                            context = context,
-                            imageUris = selectedImages.map { it.uri },
-                            outputStream = outputStream,
-                            pageSize = pageSize,
-                            quality = quality.toInt(),
-                            orientation = pageOrientation,
-                            onProgress = { progress = it }
-                        )
-                        
-                        outputStream.close()
+                        val result = outputStream.use { outStream ->
+                            imageConverter.imagesToPdf(
+                                context = context,
+                                imageUris = selectedImages.map { it.uri },
+                                outputStream = outStream,
+                                pageSize = pageSize,
+                                quality = quality.toInt(),
+                                orientation = pageOrientation,
+                                onProgress = { progress = it }
+                            )
+                        }
                         
                         result.fold(
                             onSuccess = { count ->
@@ -183,8 +184,9 @@ fun ConvertScreen(
                                 selectedImages = emptyList()
                             },
                             onFailure = { error ->
+                                runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, outputUri) }
                                 resultSuccess = false
-                                resultMessage = error.message ?: "Conversion failed"
+                                resultMessage = ExceptionHandler.getErrorMessage(error)
                             }
                         )
                     } else {
@@ -207,22 +209,24 @@ fun ConvertScreen(
             val imageCount = selectedImages.size
             
             val result = withContext(Dispatchers.IO) {
+                var createdFile: java.io.File? = null
                 try {
                     val fileName = FileManager.generateOutputFileName("images")
                     val outputResult = OutputFolderManager.createOutputStream(context, fileName)
                     
                     if (outputResult != null) {
-                        val convertResult = imageConverter.imagesToPdf(
-                            context = context,
-                            imageUris = selectedImages.map { it.uri },
-                            outputStream = outputResult.outputStream,
-                            pageSize = pageSize,
-                            quality = quality.toInt(),
-                            orientation = pageOrientation,
-                            onProgress = { progress = it }
-                        )
-                        
-                        outputResult.outputStream.close()
+                        createdFile = outputResult.outputFile.file
+                        val convertResult = outputResult.outputStream.use { outStream ->
+                            imageConverter.imagesToPdf(
+                                context = context,
+                                imageUris = selectedImages.map { it.uri },
+                                outputStream = outStream,
+                                pageSize = pageSize,
+                                quality = quality.toInt(),
+                                orientation = pageOrientation,
+                                onProgress = { progress = it }
+                            )
+                        }
                         
                         convertResult.fold(
                             onSuccess = { count ->
@@ -230,14 +234,15 @@ fun ConvertScreen(
                             },
                             onFailure = { error ->
                                 outputResult.outputFile.file.delete()
-                                Triple(false, error.message ?: "Conversion failed", null)
+                                Triple(false, ExceptionHandler.getErrorMessage(error), null)
                             }
                         )
                     } else {
                         Triple(false, "Cannot create output file", null)
                     }
                 } catch (e: Exception) {
-                    Triple(false, e.message ?: "Conversion failed", null)
+                    createdFile?.delete()
+                    Triple(false, ExceptionHandler.getErrorMessage(e), null)
                 }
             }
             

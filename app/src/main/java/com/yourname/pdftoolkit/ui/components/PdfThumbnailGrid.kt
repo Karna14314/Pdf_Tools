@@ -41,13 +41,8 @@ import kotlinx.coroutines.launch
 
 // Global or shared cache for thumbnails. Max size in bytes (e.g., 30MB)
 // For simplicity, sizing by count. E.g. 100 bitmaps max.
-private val thumbnailCache = object : LruCache<String, Bitmap>(100) {
-    override fun entryRemoved(evicted: Boolean, key: String?, oldValue: Bitmap?, newValue: Bitmap?) {
-        if (evicted && oldValue != newValue && oldValue?.isRecycled == false) {
-            oldValue.recycle()
-        }
-    }
-}
+// Do not recycle on eviction: Compose/RenderThread may still draw the bitmap. Let GC reclaim it.
+private val thumbnailCache = LruCache<String, Bitmap>(100)
 
 // Semaphore to limit concurrent thumbnail generations
 private val renderSemaphore = Semaphore(4)
