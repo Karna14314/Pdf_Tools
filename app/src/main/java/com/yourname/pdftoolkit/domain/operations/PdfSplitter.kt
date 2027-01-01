@@ -7,6 +7,7 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.OutputStream
 import com.yourname.pdftoolkit.util.LowMemoryException
 import com.yourname.pdftoolkit.util.MemoryGuard
@@ -91,20 +92,20 @@ class PdfSplitter {
             }
             
             for (pageIndex in 0 until totalPages) {
-                // Create new document with single page
-                PDDocument().use { newDoc ->
-                    val page = loadedDocument.getPage(pageIndex)
-                    newDoc.importPage(page)
-                    
-                    // Save to byte array first, then pass to callback
-                    val byteArrayOutputStream = java.io.ByteArrayOutputStream()
-                    newDoc.save(byteArrayOutputStream)
-                    val byteArray = byteArrayOutputStream.toByteArray()
-                    
-                    // Pass bytes to callback
-                    java.io.ByteArrayInputStream(byteArray).use { inputStream ->
-                        outputCallback(pageIndex + 1, inputStream)
+                val tempFile = File.createTempFile("split_page_", ".pdf", context.cacheDir)
+                try {
+                    // Create new document backed by temp file to avoid heap OOM
+                    PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { newDoc ->
+                        val page = loadedDocument.getPage(pageIndex)
+                        newDoc.importPage(page)
+                        newDoc.save(tempFile)
                     }
+
+                    tempFile.inputStream().use { pageStream ->
+                        outputCallback(pageIndex + 1, pageStream)
+                    }
+                } finally {
+                    try { tempFile.delete() } catch (_: Exception) {}
                 }
                 
                 onProgress((pageIndex + 1).toFloat() / totalPages)
@@ -112,10 +113,18 @@ class PdfSplitter {
             
             Result.success(SplitResult(totalPages, totalPages))
             
+        } catch (oom: OutOfMemoryError) {
+            System.gc()
+            Result.failure(
+                LowMemoryException(
+                    "Not enough memory to split PDF. Try fewer pages or close other apps.",
+                    oom
+                )
+            )
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
-            document?.close()
+            try { document?.close() } catch (_: Exception) {}
         }
     }
     
@@ -155,22 +164,22 @@ class PdfSplitter {
                     )
                 }
                 
-                PDDocument().use { newDoc ->
-                    for (pageNum in range.start..range.end) {
-                        val page = loadedDocument.getPage(pageNum - 1) // 0-indexed
-                        newDoc.importPage(page)
-                        totalPagesProcessed++
+                val tempFile = File.createTempFile("split_range_", ".pdf", context.cacheDir)
+                try {
+                    PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { newDoc ->
+                        for (pageNum in range.start..range.end) {
+                            val page = loadedDocument.getPage(pageNum - 1) // 0-indexed
+                            newDoc.importPage(page)
+                            totalPagesProcessed++
+                        }
+                        newDoc.save(tempFile)
                     }
-                    
-                    // Save to byte array first, then pass to callback
-                    val byteArrayOutputStream = java.io.ByteArrayOutputStream()
-                    newDoc.save(byteArrayOutputStream)
-                    val byteArray = byteArrayOutputStream.toByteArray()
-                    
-                    // Pass bytes to callback
-                    java.io.ByteArrayInputStream(byteArray).use { inputStream ->
-                        outputCallback(rangeIndex + 1, inputStream)
+
+                    tempFile.inputStream().use { rangeStream ->
+                        outputCallback(rangeIndex + 1, rangeStream)
                     }
+                } finally {
+                    try { tempFile.delete() } catch (_: Exception) {}
                 }
                 
                 onProgress((rangeIndex + 1).toFloat() / ranges.size)
@@ -178,10 +187,18 @@ class PdfSplitter {
             
             Result.success(SplitResult(ranges.size, totalPagesProcessed))
             
+        } catch (oom: OutOfMemoryError) {
+            System.gc()
+            Result.failure(
+                LowMemoryException(
+                    "Not enough memory to split PDF. Try smaller page ranges or close other apps.",
+                    oom
+                )
+            )
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
-            document?.close()
+            try { document?.close() } catch (_: Exception) {}
         }
     }
     
@@ -196,6 +213,7 @@ class PdfSplitter {
         onProgress: (Float) -> Unit = {}
     ): Result<Int> = withContext(Dispatchers.IO) {
         var document: PDDocument? = null
+        var tempFile: File? = null
         
         try {
             MemoryGuard.checkMemory("extractPages")
@@ -220,22 +238,38 @@ class PdfSplitter {
                 )
             }
             
-            PDDocument().use { newDoc ->
+            // Stage in a temp file first so OOM never leaves partial output in outputStream.
+            val stagedFile = File.createTempFile("split_extract_", ".pdf", context.cacheDir)
+            tempFile = stagedFile
+            PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { newDoc ->
                 pageNumbers.forEachIndexed { index, pageNum ->
                     val page = loadedDocument.getPage(pageNum - 1) // 0-indexed
                     newDoc.importPage(page)
                     onProgress((index + 1).toFloat() / pageNumbers.size)
                 }
                 
-                newDoc.save(outputStream)
+                newDoc.save(stagedFile)
+            }
+            stagedFile.inputStream().use { stagedIn ->
+                stagedIn.copyTo(outputStream)
+                outputStream.flush()
             }
             
             Result.success(pageNumbers.size)
             
+        } catch (oom: OutOfMemoryError) {
+            System.gc()
+            Result.failure(
+                LowMemoryException(
+                    "Not enough memory to extract pages. Try fewer pages or close other apps.",
+                    oom
+                )
+            )
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
-            document?.close()
+            try { document?.close() } catch (_: Exception) {}
+            try { tempFile?.delete() } catch (_: Exception) {}
         }
     }
     

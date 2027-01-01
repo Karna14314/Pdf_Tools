@@ -182,6 +182,7 @@ fun SplitScreen(
             // Handle ALL_PAGES mode separately to create multiple files
             if (selectedMode == SplitMode.ALL_PAGES) {
                 val outputUris = mutableListOf<Uri>()
+                val outputFiles = mutableListOf<java.io.File>()
                 var success = false
                 var message = ""
                 
@@ -196,11 +197,16 @@ fun SplitScreen(
                                 val outputFileResult = OutputFolderManager.createOutputStream(context, fileName)
                                 
                                 if (outputFileResult != null) {
-                                    inputStream.copyTo(outputFileResult.outputStream)
-                                    outputFileResult.outputStream.close()
+                                    outputFiles.add(outputFileResult.outputFile.file)
+                                    inputStream.use { pageIn ->
+                                        outputFileResult.outputStream.use { pageOut ->
+                                            pageIn.copyTo(pageOut)
+                                        }
+                                    }
                                     outputUris.add(outputFileResult.outputFile.contentUri)
+                                } else {
+                                    inputStream.close()
                                 }
-                                inputStream.close()
                             },
                             onProgress = { progress = it }
                         )
@@ -211,11 +217,15 @@ fun SplitScreen(
                                 message = "Successfully created ${splitStats.totalFilesCreated} PDF files"
                             },
                             onFailure = { error ->
+                                outputFiles.forEach { runCatching { it.delete() } }
+                                outputUris.clear()
                                 success = false
                                 message = ExceptionHandler.getErrorMessage(error)
                             }
                         )
                     } catch (e: Exception) {
+                        outputFiles.forEach { runCatching { it.delete() } }
+                        outputUris.clear()
                         success = false
                         message = ExceptionHandler.getErrorMessage(e)
                     }
@@ -254,11 +264,13 @@ fun SplitScreen(
             } else {
                 // Handle single output modes (EXTRACT_RANGE, SPECIFIC_PAGES)
                 val result = withContext(Dispatchers.IO) {
+                    var createdFile: java.io.File? = null
                     try {
                         val fileName = FileManager.generateOutputFileName("split")
                         val outputResult = OutputFolderManager.createOutputStream(context, fileName)
                         
                         if (outputResult != null) {
+                            createdFile = outputResult.outputFile.file
                             val file = selectedFile!!
                             val pages = when (selectedMode) {
                                 SplitMode.EXTRACT_RANGE -> {
@@ -271,15 +283,15 @@ fun SplitScreen(
                                 SplitMode.ALL_PAGES -> (1..pageCount).toList() // Won't reach here
                             }
                             
-                            val splitResult = pdfSplitter.extractPages(
-                                context = context,
-                                inputUri = file.uri,
-                                pageNumbers = pages,
-                                outputStream = outputResult.outputStream,
-                                onProgress = { progress = it }
-                            )
-                            
-                            outputResult.outputStream.close()
+                            val splitResult = outputResult.outputStream.use { outStream ->
+                                pdfSplitter.extractPages(
+                                    context = context,
+                                    inputUri = file.uri,
+                                    pageNumbers = pages,
+                                    outputStream = outStream,
+                                    onProgress = { progress = it }
+                                )
+                            }
                             
                             splitResult.fold(
                                 onSuccess = { count ->
@@ -294,6 +306,7 @@ fun SplitScreen(
                             Triple(false, "Cannot create output file", emptyList())
                         }
                     } catch (e: Exception) {
+                        createdFile?.delete()
                         Triple(false, ExceptionHandler.getErrorMessage(e), emptyList())
                     }
                 }
@@ -705,21 +718,22 @@ private fun performSplit(
                 SplitMode.ALL_PAGES -> (1..pageCount).toList()
             }
             
-            val result = pdfSplitter.extractPages(
-                context = context,
-                inputUri = file.uri,
-                pageNumbers = pages,
-                outputStream = outputStream,
-                onProgress = onProgress
-            )
-            
-            outputStream.close()
+            val result = outputStream.use { outStream ->
+                pdfSplitter.extractPages(
+                    context = context,
+                    inputUri = file.uri,
+                    pageNumbers = pages,
+                    outputStream = outStream,
+                    onProgress = onProgress
+                )
+            }
             
             result.fold(
                 onSuccess = { count ->
                     onResult(true, "Successfully extracted $count pages", listOf(outputUri))
                 },
                 onFailure = { error ->
+                    runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, outputUri) }
                     onResult(false, ExceptionHandler.getErrorMessage(error), emptyList())
                 }
             )

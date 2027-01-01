@@ -15,6 +15,7 @@ import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import com.tom_roush.pdfbox.rendering.PDFRenderer
+import com.yourname.pdftoolkit.util.LowMemoryException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
@@ -80,9 +81,12 @@ class ImageConverter {
             )
         }
         
-        val document = PDDocument()
+        var document: PDDocument? = null
+        var tempFile: File? = null
         
         try {
+            val doc = PDDocument(MemoryUsageSetting.setupTempFileOnly())
+            document = doc
             imageUris.forEachIndexed { index, uri ->
                 val bitmap = loadBitmap(context, uri)
                     ?: return@withContext Result.failure(
@@ -90,7 +94,7 @@ class ImageConverter {
                     )
                 
                 try {
-                    addImageAsPage(document, bitmap, pageSize, orientation)
+                    addImageAsPage(doc, bitmap, pageSize, orientation)
                 } finally {
                     bitmap.recycle()
                 }
@@ -98,15 +102,30 @@ class ImageConverter {
                 onProgress((index + 1).toFloat() / imageUris.size)
             }
             
-            document.save(outputStream)
-            outputStream.flush()
+            // Stage in a temp file first so OOM never leaves partial output in outputStream.
+            val stagedFile = File.createTempFile("img_to_pdf_", ".pdf", context.cacheDir)
+            tempFile = stagedFile
+            doc.save(stagedFile)
+            stagedFile.inputStream().use { stagedIn ->
+                stagedIn.copyTo(outputStream)
+                outputStream.flush()
+            }
             
             Result.success(imageUris.size)
             
+        } catch (oom: OutOfMemoryError) {
+            System.gc()
+            Result.failure(
+                LowMemoryException(
+                    "Not enough memory to convert images to PDF. Try fewer or smaller images.",
+                    oom
+                )
+            )
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
-            document.close()
+            try { document?.close() } catch (_: Exception) {}
+            try { tempFile?.delete() } catch (_: Exception) {}
         }
     }
     
