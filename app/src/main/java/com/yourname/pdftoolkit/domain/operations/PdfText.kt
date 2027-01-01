@@ -4,11 +4,13 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.multipdf.LayerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject
+import com.tom_roush.pdfbox.pdmodel.graphics.form.PDTransparencyGroupAttributes
 import com.tom_roush.pdfbox.util.Matrix
 import java.io.ByteArrayOutputStream
 import kotlin.math.ceil
@@ -108,9 +110,13 @@ internal class PdfText(
 
             val bytes = ByteArrayOutputStream()
             textPdf.writeTo(bytes)
-            return PDDocument.load(bytes.toByteArray()).use {
+            val textForm = PDDocument.load(bytes.toByteArray()).use {
                 LayerUtility(document).importPageAsForm(it, 0)
             }
+            // Android sets its own opacity inside the form, which would replace the opacity of the
+            // page. For a transparency group the opacity of the page applies to the whole form.
+            textForm.cosObject.setItem(COSName.GROUP, PDTransparencyGroupAttributes())
+            return textForm
         } finally {
             textPdf.close()
         }
