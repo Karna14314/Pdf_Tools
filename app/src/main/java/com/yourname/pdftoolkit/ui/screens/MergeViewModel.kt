@@ -47,14 +47,8 @@ class MergeViewModel : ViewModel() {
     private val _progress = MutableStateFlow(0f)
     val progress: StateFlow<Float> = _progress.asStateFlow()
 
-    // Thumbnail LruCache (50 bitmaps)
-    private val thumbnailCache = object : LruCache<String, Bitmap>(50) {
-        override fun entryRemoved(evicted: Boolean, key: String?, oldValue: Bitmap?, newValue: Bitmap?) {
-            if (evicted && oldValue != newValue && oldValue?.isRecycled == false) {
-                oldValue.recycle()
-            }
-        }
-    }
+    // Thumbnail LruCache (50 bitmaps) — let GC reclaim evicted bitmaps instead of recycling.
+    private val thumbnailCache = LruCache<String, Bitmap>(50)
 
     private val renderSemaphore = Semaphore(3)
 

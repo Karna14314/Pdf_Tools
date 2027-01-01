@@ -746,16 +746,12 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
     } catch (e: Exception) {
         30 * 1024 * 1024
     }
-    private val bitmapCache = object : LruCache<Int, Bitmap>(cacheSize) {
+    private val bitmapCache: LruCache<Int, Bitmap> = object : LruCache<Int, Bitmap>(cacheSize) {
         override fun sizeOf(key: Int, bitmap: Bitmap): Int {
             return bitmap.byteCount
         }
-        
-        override fun entryRemoved(evicted: Boolean, key: Int, oldValue: Bitmap, newValue: Bitmap?) {
-            if (oldValue !== newValue && !activeBitmaps.contains(oldValue)) {
-                safeRecycle(oldValue)
-            }
-        }
+        // Do not recycle on eviction/removal: Compose/RenderThread may still draw
+        // a recently evicted bitmap. Let GC reclaim it once references are dropped.
     }
     
     private var loadJob: Job? = null
@@ -1665,15 +1661,14 @@ fun eraseAnnotations(pageIndex: Int, eraserPoints: List<Offset>, eraserNormWidth
     override fun onCleared() {
         super.onCleared()
         val exceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
-            if (e is OutOfMemoryError) {
-                _uiState.update {
-                    PdfViewerUiState.Error("Not enough memory. Close other apps and try again.")
-                }
-            } else throw e
+            Log.e("PdfViewerVM", "Error during onCleared cleanup", e)
         }
         GlobalScope.launch(Dispatchers.IO + NonCancellable + exceptionHandler) {
             synchronized(activeBitmaps) {
-                uiBitmapRefs.values.forEach { if (!it.isRecycled) it.recycle() }
+                // Do not recycle bitmaps still held in bitmapCache (or potentially drawn
+                // by RenderThread): recycling sets byteCount to 0 on Android and causes
+                // LruCache.evictAll() to throw IllegalStateException ("sizeOf() is reporting
+                // inconsistent results!"). Let GC reclaim them after dropping references.
                 uiBitmapRefs.clear()
                 activeBitmaps.clear()
             }
