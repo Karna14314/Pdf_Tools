@@ -199,6 +199,20 @@ GitHub: [@Karna14314](https://github.com/Karna14314)
 
 ---
 
+## 🙏 Contributors
+
+Thanks to everyone who has contributed to PDF Toolkit!
+
+- [@danilo-dellorco](https://github.com/danilo-dellorco)
+- [@monpaf](https://github.com/monpaf)
+- [@Claniel](https://github.com/Claniel)
+- [@FabiRich](https://github.com/FabiRich)
+- [@alanchan-io](https://github.com/alanchan-io)
+
+See the full [contributors graph](https://github.com/Karna14314/Pdf_Tools/graphs/contributors) on GitHub.
+
+---
+
 ## 📄 License
 
 Copyright © 2026 Narisetti Chaitanya Naidu

@@ -30,7 +30,7 @@ android {
 
         // Keep resources only for supported locales (strips untranslated
         // resources bundled by libraries like AppCompat/Play Services)
-        resConfigs("en", "ar", "de", "es", "fr", "hi", "id", "ja", "ko", "pt-rBR", "ru", "tk", "tr", "uz", "zh")
+        resConfigs("en", "ar", "de", "es", "fr", "hi", "id", "ja", "ko", "pt-rBR", "ru", "tk", "tr", "uz", "zh", "zh-rTW")
     }
 
     signingConfigs {

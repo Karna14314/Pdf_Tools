@@ -9,6 +9,8 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.font.PDFont
+import com.tom_roush.pdfbox.pdmodel.font.PDType0Font
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
@@ -121,6 +123,9 @@ class PdfOcrProcessor(private val context: Context) {
         private const val MAX_OCR_PIXELS = 4_000_000 // ~4MP per page
         private const val OCR_CHUNK_SIZE = 3
         private const val MAX_WORDS_PER_PAGE = 1000
+        // Comes with PdfBox-Android
+        private const val UNICODE_FONT_ASSET =
+            "com/tom_roush/pdfbox/resources/ttf/LiberationSans-Regular.ttf"
     }
     
     /**
@@ -308,6 +313,7 @@ class PdfOcrProcessor(private val context: Context) {
             progressCallback(10)
             
             val renderer = PDFRenderer(document)
+            val fonts = TextLayerFonts(document)
             
             for (pageIndex in 0 until totalPages) {
                 ensureActive()
@@ -322,7 +328,7 @@ class PdfOcrProcessor(private val context: Context) {
                     val words = performOcrOnBitmap(pageImage)
 
                     if (words.isNotEmpty()) {
-                        addTextLayerToPage(document, page, words, pageImage.width, pageImage.height, dpi)
+                        addTextLayerToPage(document, page, words, fonts, pageImage.width, pageImage.height, dpi)
                     }
                 } finally {
                     pageImage.recycle()
@@ -603,19 +609,54 @@ class PdfOcrProcessor(private val context: Context) {
     }
     
     /**
+     * Fonts for the invisible text layer of [document].
+     *
+     * The standard Helvetica font only has Western European characters. Words with any other one
+     * (Polish, Turkish, Vietnamese, curly quotes, ...) use Liberation Sans, which has the same
+     * widths. It is only embedded when it is needed, once per document and as a subset.
+     */
+    internal inner class TextLayerFonts(private val document: PDDocument) {
+        private val unicodeFont: PDFont by lazy {
+            context.assets.open(UNICODE_FONT_ASSET).use { PDType0Font.load(document, it) }
+        }
+
+        /** The font to use for [text], with the part of it that the font has characters for. */
+        fun select(text: String): Pair<PDFont, String> {
+            if (canEncode(PDType1Font.HELVETICA, text)) return PDType1Font.HELVETICA to text
+            if (canEncode(unicodeFont, text)) return unicodeFont to text
+
+            val supported = StringBuilder()
+            var index = 0
+            while (index < text.length) {
+                val character = String(Character.toChars(text.codePointAt(index)))
+                if (canEncode(unicodeFont, character)) supported.append(character)
+                index += character.length
+            }
+            return unicodeFont to supported.toString()
+        }
+
+        private fun canEncode(font: PDFont, text: String): Boolean = try {
+            font.encode(text)
+            true
+        } catch (e: IllegalArgumentException) {
+            false
+        }
+    }
+
+    /**
      * Add invisible text layer to a page for searchability.
      * Places each word individually at its detected position scaled to PDF point space.
      */
-    private fun addTextLayerToPage(
+    internal fun addTextLayerToPage(
         document: PDDocument,
         page: PDPage,
         words: List<OcrWord>,
+        fonts: TextLayerFonts,
         imageWidth: Int,
         imageHeight: Int,
         dpi: Float
     ) {
         val cropBox = page.cropBox
-        val font = PDType1Font.HELVETICA
 
         val contentStream = PDPageContentStream(
             document,
@@ -633,8 +674,8 @@ class PdfOcrProcessor(private val context: Context) {
             val scale = 72f / dpi
             for (word in words.take(MAX_WORDS_PER_PAGE)) {
                 val box = word.boundingBox ?: continue
-                val cleanText = word.text.filter { it.code < 256 }
-                if (cleanText.isBlank()) continue
+                val (font, text) = fonts.select(word.text)
+                if (text.isBlank()) continue
 
                 val pdfX = cropBox.lowerLeftX + box.left * scale
                 val pdfY = cropBox.upperRightY - box.bottom * scale
@@ -644,7 +685,8 @@ class PdfOcrProcessor(private val context: Context) {
                 contentStream.beginText()
                 contentStream.setFont(font, fontSize)
                 contentStream.newLineAtOffset(pdfX, pdfY)
-                contentStream.showText(cleanText)
+                // The boxes of two words can touch, the space keeps them apart
+                contentStream.showText("$text ")
                 contentStream.endText()
             }
         } finally {

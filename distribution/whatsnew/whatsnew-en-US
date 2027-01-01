@@ -1,3 +1,3 @@
-• Fixed crashes when closing or scrolling large PDFs (stopped recycling cached on-screen bitmaps and fixed ViewModel cleanup)
-• Improved low-memory handling across split, merge, extract, metadata, text extraction, and security tools with clear error messages
-• Reduced memory usage and prevented partial outputs when splitting large PDFs or converting many photos to PDF
+• Fixed searchable PDF OCR dropping non-Western-European letters by embedding Liberation Sans only when needed and separating touching words (#168)
+• Added Traditional Chinese (zh-TW) translation with newline escaping fixes (#169)
+• Fixed non-Latin watermark opacity so the opacity slider applies once via transparency groups (#170)

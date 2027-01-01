@@ -3,6 +3,7 @@
     <locale android:name="en" />
     <locale android:name="hi" />
     <locale android:name="zh" />
+    <locale android:name="zh-TW" />
     <locale android:name="pt-BR" />
     <locale android:name="de" />
 </locale-config>

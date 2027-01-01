@@ -1,0 +1,4 @@
+PDF Toolkit v1.3.232 release:
+• Fixed searchable PDF OCR text layer dropping non-Western-European letters by embedding Liberation Sans only when needed and adding spaces between words (#168)
+• Added Traditional Chinese (zh-TW) translation with newline escaping fixes (#169)
+• Fixed non-Latin watermark opacity by marking embedded text forms as transparency groups so page opacity applies once (#170)

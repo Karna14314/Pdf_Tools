@@ -19,6 +19,7 @@ object LanguageCodes {
     const val ENGLISH = "en"
     const val HINDI = "hi"
     const val CHINESE = "zh"
+    const val CHINESE_TRADITIONAL = "zh-TW"
     const val PORTUGUESE = "pt-BR"
     const val GERMAN = "de"
     const val SPANISH = "es"
@@ -65,6 +66,7 @@ object LanguageManager {
         LanguageOption(LanguageCodes.ENGLISH, "language_english", "English"),
         LanguageOption(LanguageCodes.HINDI, "language_hindi", "\u0939\u093F\u0928\u094D\u0926\u0940"),
         LanguageOption(LanguageCodes.CHINESE, "language_chinese", "\u4E2D\u6587"),
+        LanguageOption(LanguageCodes.CHINESE_TRADITIONAL, "language_chinese_traditional", "\u7E41\u9AD4\u4E2D\u6587"),
         LanguageOption(LanguageCodes.PORTUGUESE, "language_portuguese", "Portugu\u00EAs (Brasil)"),
         LanguageOption(LanguageCodes.GERMAN, "language_german", "Deutsch"),
         LanguageOption(LanguageCodes.SPANISH, "language_spanish", "Espa\u00F1ol"),
