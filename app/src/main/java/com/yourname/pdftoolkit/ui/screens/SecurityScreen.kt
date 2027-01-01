@@ -27,6 +27,7 @@ import com.yourname.pdftoolkit.data.PdfFileInfo
 import com.yourname.pdftoolkit.domain.operations.PdfSecurityManager
 import com.yourname.pdftoolkit.domain.operations.PdfSecurityOptions
 import com.yourname.pdftoolkit.ui.components.*
+import com.yourname.pdftoolkit.util.ExceptionHandler
 import com.yourname.pdftoolkit.util.FileOpener
 import com.yourname.pdftoolkit.util.OutputFolderManager
 import kotlinx.coroutines.Dispatchers
@@ -110,7 +111,7 @@ fun SecurityScreen(
                         },
                         onFailure = { error ->
                             resultSuccess = false
-                            resultMessage = error.message ?: "Encryption failed"
+                            resultMessage = ExceptionHandler.getErrorMessage(error)
                         }
                     )
                 } else {
@@ -161,14 +162,14 @@ fun SecurityScreen(
                             },
                             onFailure = { error ->
                                 outputResult.outputFile.file.delete()
-                                Triple(false, error.message ?: "Encryption failed", null)
+                                Triple(false, ExceptionHandler.getErrorMessage(error), null)
                             }
                         )
                     } else {
                         Triple(false, "Cannot create output file", null)
                     }
                 } catch (e: Exception) {
-                    Triple(false, e.message ?: "Encryption failed", null)
+                    Triple(false, ExceptionHandler.getErrorMessage(e), null)
                 }
             }
             

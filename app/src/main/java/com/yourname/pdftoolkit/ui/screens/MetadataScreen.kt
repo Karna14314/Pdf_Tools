@@ -29,6 +29,7 @@ import com.yourname.pdftoolkit.domain.operations.EditableMetadata
 import com.yourname.pdftoolkit.domain.operations.PdfMetadata
 import com.yourname.pdftoolkit.domain.operations.PdfMetadataManager
 import com.yourname.pdftoolkit.ui.components.*
+import com.yourname.pdftoolkit.util.ExceptionHandler
 import com.yourname.pdftoolkit.util.FileOpener
 import com.yourname.pdftoolkit.util.OutputFolderManager
 import kotlinx.coroutines.Dispatchers
@@ -92,8 +93,12 @@ fun MetadataScreen(
                         editCreator = meta.creator ?: ""
                         editProducer = meta.producer ?: ""
                     },
-                    onFailure = {
+                    onFailure = { error ->
                         metadata = null
+                        selectedFile = null
+                        resultSuccess = false
+                        resultMessage = ExceptionHandler.getErrorMessage(error)
+                        showResult = true
                     }
                 )
                 isLoading = false
@@ -141,7 +146,7 @@ fun MetadataScreen(
                             },
                             onFailure = { error ->
                                 resultSuccess = false
-                                resultMessage = error.message ?: context.getString(R.string.metadata_update_failed)
+                                resultMessage = ExceptionHandler.getErrorMessage(error)
                             }
                         )
                     } else {
@@ -194,14 +199,14 @@ fun MetadataScreen(
                             },
                             onFailure = { error ->
                                 outputResult.outputFile.file.delete()
-                                Triple(false, error.message ?: context.getString(R.string.metadata_update_failed), null)
+                                Triple(false, ExceptionHandler.getErrorMessage(error), null)
                             }
                         )
                     } else {
                         Triple(false, context.getString(R.string.metadata_cannot_create_output), null)
                     }
                 } catch (e: Exception) {
-                    Triple(false, e.message ?: context.getString(R.string.metadata_update_failed), null)
+                    Triple(false, ExceptionHandler.getErrorMessage(e), null)
                 }
             }
             
@@ -244,14 +249,14 @@ fun MetadataScreen(
                             },
                             onFailure = { error ->
                                 outputResult.outputFile.file.delete()
-                                Triple(false, error.message ?: context.getString(R.string.metadata_stripping_failed), null)
+                                Triple(false, ExceptionHandler.getErrorMessage(error), null)
                             }
                         )
                     } else {
                         Triple(false, context.getString(R.string.metadata_cannot_create_output), null)
                     }
                 } catch (e: Exception) {
-                    Triple(false, e.message ?: context.getString(R.string.metadata_stripping_failed), null)
+                    Triple(false, ExceptionHandler.getErrorMessage(e), null)
                 }
             }
             

@@ -46,7 +46,9 @@ import com.yourname.pdftoolkit.data.PdfFileInfo
 import com.yourname.pdftoolkit.domain.operations.PdfOrganizer
 import com.yourname.pdftoolkit.domain.operations.PdfSplitter
 import com.yourname.pdftoolkit.ui.components.*
+import com.yourname.pdftoolkit.util.ExceptionHandler
 import com.yourname.pdftoolkit.util.FileOpener
+import com.yourname.pdftoolkit.util.LowMemoryException
 import com.yourname.pdftoolkit.util.OutputFolderManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -127,8 +129,16 @@ fun SplitScreen(
             selectedFile = fileInfo
             
             scope.launch {
-                pageCount = pdfSplitter.getPageCount(context, uri)
-                endPage = pageCount.toString()
+                try {
+                    pageCount = pdfSplitter.getPageCount(context, uri)
+                    endPage = pageCount.toString()
+                } catch (e: LowMemoryException) {
+                    selectedFile = null
+                    pageCount = 0
+                    resultSuccess = false
+                    resultMessage = ExceptionHandler.getErrorMessage(e)
+                    showResult = true
+                }
             }
         }
     }
@@ -202,12 +212,12 @@ fun SplitScreen(
                             },
                             onFailure = { error ->
                                 success = false
-                                message = error.message ?: "Split failed"
+                                message = ExceptionHandler.getErrorMessage(error)
                             }
                         )
                     } catch (e: Exception) {
                         success = false
-                        message = e.message ?: "Split failed"
+                        message = ExceptionHandler.getErrorMessage(e)
                     }
                 }
                 
@@ -277,14 +287,14 @@ fun SplitScreen(
                                 },
                                 onFailure = { error ->
                                     outputResult.outputFile.file.delete()
-                                    Triple(false, error.message ?: "Split failed", emptyList())
+                                    Triple(false, ExceptionHandler.getErrorMessage(error), emptyList())
                                 }
                             )
                         } else {
                             Triple(false, "Cannot create output file", emptyList())
                         }
                     } catch (e: Exception) {
-                        Triple(false, e.message ?: "Split failed", emptyList())
+                        Triple(false, ExceptionHandler.getErrorMessage(e), emptyList())
                     }
                 }
                 
@@ -710,7 +720,7 @@ private fun performSplit(
                     onResult(true, "Successfully extracted $count pages", listOf(outputUri))
                 },
                 onFailure = { error ->
-                    onResult(false, error.message ?: "Split failed", emptyList())
+                    onResult(false, ExceptionHandler.getErrorMessage(error), emptyList())
                 }
             )
         } else {

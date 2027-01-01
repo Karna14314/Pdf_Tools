@@ -30,7 +30,9 @@ import com.yourname.pdftoolkit.data.OperationType
 import com.yourname.pdftoolkit.data.PdfFileInfo
 import com.yourname.pdftoolkit.domain.operations.PdfSplitter
 import com.yourname.pdftoolkit.ui.components.*
+import com.yourname.pdftoolkit.util.ExceptionHandler
 import com.yourname.pdftoolkit.util.FileOpener
+import com.yourname.pdftoolkit.util.LowMemoryException
 import com.yourname.pdftoolkit.util.OutputFolderManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -76,7 +78,15 @@ fun ExtractScreen(
             selectedPages = emptySet()
             
             scope.launch {
-                pageCount = pdfSplitter.getPageCount(context, uri)
+                try {
+                    pageCount = pdfSplitter.getPageCount(context, uri)
+                } catch (e: LowMemoryException) {
+                    selectedFile = null
+                    pageCount = 0
+                    resultSuccess = false
+                    resultMessage = ExceptionHandler.getErrorMessage(e)
+                    showResult = true
+                }
             }
         }
     }
@@ -113,7 +123,7 @@ fun ExtractScreen(
                         },
                         onFailure = { error ->
                             resultSuccess = false
-                            resultMessage = error.message ?: "Extraction failed"
+                            resultMessage = ExceptionHandler.getErrorMessage(error)
                         }
                     )
                 } else {
@@ -158,14 +168,14 @@ fun ExtractScreen(
                             },
                             onFailure = { error ->
                                 outputResult.outputFile.file.delete()
-                                Triple(false, error.message ?: "Extraction failed", null)
+                                Triple(false, ExceptionHandler.getErrorMessage(error), null)
                             }
                         )
                     } else {
                         Triple(false, "Cannot create output file", null)
                     }
                 } catch (e: Exception) {
-                    Triple(false, e.message ?: "Extraction failed", null)
+                    Triple(false, ExceptionHandler.getErrorMessage(e), null)
                 }
             }
             

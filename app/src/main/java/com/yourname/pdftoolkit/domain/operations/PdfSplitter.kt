@@ -8,6 +8,7 @@ import com.tom_roush.pdfbox.pdmodel.PDPage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.OutputStream
+import com.yourname.pdftoolkit.util.LowMemoryException
 import com.yourname.pdftoolkit.util.MemoryGuard
 
 /**
@@ -66,10 +67,10 @@ class PdfSplitter {
         outputCallback: suspend (pageNumber: Int, inputStream: java.io.InputStream) -> Unit,
         onProgress: (Float) -> Unit = {}
     ): Result<SplitResult> = withContext(Dispatchers.IO) {
-        MemoryGuard.checkMemory("splitAllPages")
         var document: PDDocument? = null
         
         try {
+            MemoryGuard.checkMemory("splitAllPages")
             val inputStream = context.contentResolver.openInputStream(inputUri)
                 ?: return@withContext Result.failure(
                     IllegalStateException("Cannot open input file")
@@ -128,10 +129,10 @@ class PdfSplitter {
         outputCallback: suspend (rangeIndex: Int, inputStream: java.io.InputStream) -> Unit,
         onProgress: (Float) -> Unit = {}
     ): Result<SplitResult> = withContext(Dispatchers.IO) {
-        MemoryGuard.checkMemory("splitByRanges")
         var document: PDDocument? = null
         
         try {
+            MemoryGuard.checkMemory("splitByRanges")
             val inputStream = context.contentResolver.openInputStream(inputUri)
                 ?: return@withContext Result.failure(
                     IllegalStateException("Cannot open input file")
@@ -194,10 +195,10 @@ class PdfSplitter {
         outputStream: OutputStream,
         onProgress: (Float) -> Unit = {}
     ): Result<Int> = withContext(Dispatchers.IO) {
-        MemoryGuard.checkMemory("extractPages")
         var document: PDDocument? = null
         
         try {
+            MemoryGuard.checkMemory("extractPages")
             val inputStream = context.contentResolver.openInputStream(inputUri)
                 ?: return@withContext Result.failure(
                     IllegalStateException("Cannot open input file")
@@ -245,13 +246,15 @@ class PdfSplitter {
         context: Context,
         uri: Uri
     ): Int = withContext(Dispatchers.IO) {
-        MemoryGuard.checkMemory("getPageCount")
         var document: PDDocument? = null
         try {
+            MemoryGuard.checkMemory("getPageCount")
             context.contentResolver.openInputStream(uri)?.use { inputStream ->
                 document = PDDocument.load(inputStream, MemoryUsageSetting.setupTempFileOnly())
                 document?.numberOfPages ?: 0
             } ?: 0
+        } catch (e: LowMemoryException) {
+            throw e
         } catch (e: Exception) {
             0
         } finally {

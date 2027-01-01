@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.OutputStream
 import java.io.BufferedOutputStream
+import com.yourname.pdftoolkit.util.LowMemoryException
 import com.yourname.pdftoolkit.util.MemoryGuard
 
 /**
@@ -51,10 +52,10 @@ class PdfSecurityManager {
         options: PdfSecurityOptions,
         onProgress: (Float) -> Unit = {}
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        MemoryGuard.checkMemory("Encrypt PDF")
         var document: PDDocument? = null
         
         try {
+            MemoryGuard.checkMemory("Encrypt PDF")
             onProgress(0.1f)
             
             val inputStream = context.contentResolver.openInputStream(inputUri)
@@ -124,10 +125,10 @@ class PdfSecurityManager {
         password: String,
         onProgress: (Float) -> Unit = {}
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        MemoryGuard.checkMemory("Decrypt PDF")
         var document: PDDocument? = null
         
         try {
+            MemoryGuard.checkMemory("Decrypt PDF")
             onProgress(0.1f)
             
             val inputStream = context.contentResolver.openInputStream(inputUri)
@@ -162,6 +163,7 @@ class PdfSecurityManager {
             
         } catch (e: Exception) {
             when {
+                e is LowMemoryException -> Result.failure(e)
                 e.message?.contains("password", ignoreCase = true) == true ->
                     Result.failure(IllegalArgumentException("Incorrect password"))
                 else -> Result.failure(e)
